@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mary</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css">
+<style>
+  :root {
+    --bg: #f6f3ee; --panel: #fffdf9; --ink: #2b2723; --muted: #8a8177;
+    --line: #e7e0d6; --accent: #8c4a2f; --me: #efe6da;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; background: var(--bg); color: var(--ink);
+         font-family: Vazirmatn, Tahoma, sans-serif; font-size: 15px; }
+  aside { width: 280px; border-left: 1px solid var(--line); padding: 20px; overflow-y: auto;
+          background: var(--panel); }
+  aside h1 { font-size: 26px; margin: 0 0 2px; color: var(--accent); letter-spacing: .5px; }
+  aside .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+  aside h2 { font-size: 14px; color: var(--muted); font-weight: 600; margin: 18px 0 8px; }
+  .fact { display: flex; gap: 6px; align-items: flex-start; font-size: 13px; padding: 7px 0;
+          border-bottom: 1px dashed var(--line); line-height: 1.7; }
+  .fact span { flex: 1; }
+  .fact button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 15px; }
+  .fact button:hover { color: var(--accent); }
+  .empty { color: var(--muted); font-size: 13px; }
+  .btn { width: 100%; padding: 9px; border: 1px solid var(--line); background: var(--bg);
+         border-radius: 8px; cursor: pointer; font: inherit; color: var(--ink); }
+  .btn:hover { border-color: var(--accent); }
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #log { flex: 1; overflow-y: auto; padding: 28px max(24px, calc(50% - 380px)); }
+  .msg { margin: 0 0 16px; line-height: 1.9; white-space: pre-wrap; word-wrap: break-word;
+         unicode-bidi: plaintext; }
+  .msg.user { background: var(--me); padding: 10px 14px; border-radius: 12px; margin-right: 60px; }
+  .msg.assistant { padding: 4px 2px; }
+  .msg.assistant::before { content: "Mary"; display: block; font-size: 12px; color: var(--accent);
+                           font-weight: 700; }
+  .msg.wait { color: var(--muted); }
+  form { display: flex; gap: 10px; padding: 14px max(24px, calc(50% - 380px)) 22px; }
+  textarea { flex: 1; resize: none; height: 56px; max-height: 200px; padding: 14px; font: inherit;
+             border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+             color: var(--ink); unicode-bidi: plaintext; }
+  textarea:focus { outline: none; border-color: var(--accent); }
+  form button { padding: 0 22px; border: 0; border-radius: 12px; background: var(--accent);
+                color: #fff; font: inherit; cursor: pointer; }
+  form button:disabled { opacity: .5; }
+  [hidden] { display: none !important; }
+  .tabs { display: flex; gap: 4px; padding: 12px max(24px, calc(50% - 380px)) 0; border-bottom: 1px solid var(--line); }
+  .tab { border: 0; background: none; font: inherit; padding: 10px 16px; cursor: pointer; color: var(--muted);
+         border-bottom: 3px solid transparent; min-height: 44px; }
+  .tab.on { color: var(--ink); border-color: var(--accent); font-weight: 700; }
+  #cases { flex: 1; overflow-y: auto; padding: 18px max(24px, calc(50% - 380px)); }
+  #q, .edit input, .edit select { width: 100%; padding: 10px 12px; font: inherit; font-size: 16px;
+       border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); }
+  .case { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 12px 4px;
+          border-bottom: 1px solid var(--line); cursor: pointer; }
+  .case:hover { background: var(--panel); }
+  .case b { font-size: 16px; } .case small { color: var(--muted); }
+  .case .when { text-align: left; color: var(--accent); font-weight: 600; white-space: nowrap; }
+  .case .when.late { color: #b3261e; }
+  .stage { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--me); }
+  #cdetail h3 { margin: 0 0 4px; font-size: 22px; }
+  .edit { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 14px 0; }
+  .edit label { font-size: 13px; color: var(--muted); display: grid; gap: 4px; }
+  .row { display: flex; gap: 8px; margin: 8px 0 18px; flex-wrap: wrap; }
+  .row .btn { width: auto; padding: 9px 18px; }
+  .primary { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; }
+  .err { color: #b3261e; font-size: 14px; }
+  .block { margin: 14px 0; } .block h4 { margin: 0 0 6px; font-size: 14px; color: var(--muted); }
+  .block ul { margin: 0; padding-inline-start: 18px; line-height: 1.9; }
+  .block a { color: var(--accent); }
+  @media (max-width: 760px) { aside { display: none; } }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Mary</h1>
+  <div class="sub">دستیار خصوصی تو</div>
+  <button class="btn" id="reset">گفت‌وگوی تازه</button>
+  <h2>حافظه‌ی Mary</h2>
+  <div id="facts"></div>
+</aside>
+<main>
+  <nav class="tabs">
+    <button class="tab on" data-view="chat">گفت‌وگو</button>
+    <button class="tab" data-view="cases">پرونده‌ها</button>
+  </nav>
+  <section id="cases" hidden>
+    <input id="q" type="search" placeholder="جست‌وجو با نام، شهر یا ایمیل…">
+    <div id="clist"></div>
+    <div id="cdetail" hidden></div>
+  </section>
+  <div id="log"></div>
+  <form id="f">
+    <textarea id="t" placeholder="به Mary بگو… (Enter ارسال، Shift+Enter خط جدید)" autofocus></textarea>
+    <button id="send">ارسال</button>
+  </form>
+</main>
+<script>
+const log = document.getElementById('log'), t = document.getElementById('t'),
+      sendBtn = document.getElementById('send'), factsEl = document.getElementById('facts');
+
+function add(role, text) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + role;
+  d.textContent = text;
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+  return d;
+}
+
+async function loadFacts() {
+  const facts = await (await fetch('/api/memory')).json();
+  factsEl.innerHTML = '';
+  if (!facts.length) { factsEl.innerHTML = '<div class="empty">هنوز چیزی یاد نگرفته.</div>'; return; }
+  for (const f of facts) {
+    const row = document.createElement('div'); row.className = 'fact';
+    const s = document.createElement('span'); s.textContent = f.text;
+    const b = document.createElement('button'); b.textContent = '×'; b.title = 'فراموش کن';
+    b.onclick = async () => { await fetch('/api/memory/' + f.id, {method: 'DELETE'}); loadFacts(); };
+    row.append(s, b); factsEl.appendChild(row);
+  }
+}
+
+async function loadHistory() {
+  const h = await (await fetch('/api/history')).json();
+  log.innerHTML = '';
+  if (!h.length) add('assistant', 'سلام! من Mary هستم. امروز روی چه کاری کمکت کنم؟');
+  for (const m of h) add(m.role, m.content);
+}
+
+document.getElementById('f').onsubmit = async (e) => {
+  e.preventDefault();
+  const text = t.value.trim();
+  if (!text) return;
+  t.value = ''; add('user', text);
+  sendBtn.disabled = true;
+  const w = add('assistant wait', '…');
+  try {
+    const r = await fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                        body: JSON.stringify({message: text})});
+    const data = await r.json();
+    w.className = 'msg assistant'; w.textContent = data.reply || data.error;
+  } catch (err) {
+    w.className = 'msg assistant'; w.textContent = 'ارتباط با Mary قطع شد. آیا برنامه هنوز در حال اجراست؟';
+  }
+  sendBtn.disabled = false; t.focus(); loadFacts();
+};
+
+t.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); document.getElementById('f').requestSubmit(); }
+});
+
+document.getElementById('reset').onclick = async () => {
+  await fetch('/api/reset', {method: 'POST'}); loadHistory();
+};
+
+loadHistory(); loadFacts();
+
+/* ---------- Case Files ---------- */
+const FA = {
+  lead: 'سرنخ', client: 'مشتری', former_client: 'مشتری سابق', dropped_lead: 'منصرف‌شده',
+  short_term: 'کوتاه‌مدت', long_term: 'بلندمدت', not_rented: 'اجاره داده نشده', undecided: 'تصمیم نگرفته',
+  free_checkup: 'چک‌آپ رایگان', listing_optimization: 'بهینه‌سازی آگهی', new_listing_setup: 'راه‌اندازی آگهی تازه',
+  rental_consulting: 'مشاوره‌ی اجاره', other: 'سایر', airbnb: 'Airbnb', booking: 'Booking'
+};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+const casesEl = document.getElementById('cases'), clist = document.getElementById('clist'),
+      cdetail = document.getElementById('cdetail'), q = document.getElementById('q');
+
+document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === b));
+  const cases = b.dataset.view === 'cases';
+  casesEl.hidden = !cases; log.hidden = cases; document.getElementById('f').hidden = cases;
+  if (cases) { cdetail.hidden = true; clist.hidden = false; loadCases(); }
+});
+
+let qTimer;
+q.oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(loadCases, 250); };
+
+async function loadCases() {
+  const list = await (await fetch('/api/cases?q=' + encodeURIComponent(q.value.trim()))).json();
+  if (!list.length) { clist.innerHTML = `<p class="empty">${q.value ? 'چیزی پیدا نشد.' : 'هنوز پرونده‌ای نیست. در گفت‌وگو به Mary درباره‌ی یک مالک بگو تا پرونده‌اش را بسازد.'}</p>`; return; }
+  const t = today();
+  clist.innerHTML = list.map(c => `
+    <div class="case" data-id="${c.id}">
+      <b>${esc(c.name)} <span class="stage">${FA[c.stage] || esc(c.stage)}</span></b>
+      <span class="when ${c.follow_up_date && c.follow_up_date < t ? 'late' : ''}">${esc(c.follow_up_date || '')}</span>
+      <small>${esc([c.city, c.country].filter(Boolean).join('، '))}</small>
+      <small>${esc(c.follow_up_action || '')}</small>
+    </div>`).join('');
+  clist.querySelectorAll('.case').forEach(el => el.onclick = () => openCase(el.dataset.id));
+}
+
+// System lines in the history are stored as short English codes; show them in Persian.
+function histFa(t) {
+  if (t === 'opened') return 'پرونده باز شد';
+  let m = t.match(/^stage -> (\w+)$/);
+  if (m) return 'مرحله ← ' + (FA[m[1]] || m[1]);
+  m = t.match(/^service: (\w+)(.*)$/);
+  if (m) return 'خدمت: ' + (FA[m[1]] || m[1]) + m[2];
+  m = t.match(/^follow-up -> (\S+): (.*)$/);
+  if (m) return `پیگیری ← ${m[1]}: ${m[2]}`;
+  if (t === 'follow-up cleared') return 'پیگیری پاک شد';
+  m = t.match(/^edited: (.*)$/);
+  if (m) return 'ویرایش: ' + m[1].split(', ').map(f => (FIELDS.find(x => x[0] === f) || [f, f])[1]).join('، ');
+  return t;
+}
+
+const FIELDS = [['name','نام'],['email','ایمیل'],['whatsapp','واتس‌اپ'],['language','زبان'],['city','شهر'],['country','کشور'],['came_from','از کجا آمده']];
+
+async function openCase(id) {
+  const c = await (await fetch('/api/cases/' + id)).json();
+  clist.hidden = true; cdetail.hidden = false;
+  const props = c.properties.map(p => `<li>${esc(p.kind || 'ملک')} در ${esc(p.city || '؟')}، ${FA[p.rental_mode] || esc(p.rental_mode)}
+      ${p.listings.map(l => `<br><a href="${/^https?:\/\//i.test(l.url) ? esc(l.url) : '#'}" target="_blank" rel="noopener">${FA[l.platform] || esc(l.platform)}</a>`).join('')}</li>`).join('');
+  cdetail.innerHTML = `
+    <button class="btn" id="back" style="width:auto">← همه‌ی پرونده‌ها</button>
+    <h3 style="margin-top:14px">${esc(c.name)}</h3>
+    <div class="edit">
+      ${FIELDS.map(([k, l]) => `<label>${l}<input data-k="${k}" value="${esc(c[k])}"></label>`).join('')}
+      <label>مرحله<select data-k="stage">${['lead','client','former_client','dropped_lead'].map(s => `<option value="${s}" ${s === c.stage ? 'selected' : ''}>${FA[s]}</option>`).join('')}</select></label>
+      <label>تاریخ پیگیری<input type="date" data-k="follow_up_date" value="${esc(c.follow_up_date)}"></label>
+      <label>کار پیگیری<input data-k="follow_up_action" value="${esc(c.follow_up_action)}"></label>
+    </div>
+    <div class="row"><button class="btn primary" id="saveCase">ذخیره</button><span class="err" id="cerr"></span></div>
+    <div class="block"><h4>ملک‌ها</h4>${props ? `<ul>${props}</ul>` : '<p class="empty">ملکی ثبت نشده.</p>'}</div>
+    <div class="block"><h4>خدمت‌ها</h4>${c.services.length ? `<ul>${c.services.map(s => `<li>${FA[s.service] || esc(s.service)}${s.note ? ': ' + esc(s.note) : ''} <small>(${esc(s.day)})</small></li>`).join('')}</ul>` : '<p class="empty">هنوز خدمتی ثبت نشده.</p>'}</div>
+    <div class="block"><h4>تاریخچه</h4>${c.history.length ? `<ul>${c.history.slice().reverse().map(h => `<li><small>${esc(h.day)}</small> ${esc(histFa(h.text))}</li>`).join('')}</ul>` : '<p class="empty">خالی.</p>'}</div>`;
+  document.getElementById('back').onclick = () => { cdetail.hidden = true; clist.hidden = false; loadCases(); };
+  document.getElementById('saveCase').onclick = async () => {
+    // Send only what changed; an emptied follow-up date clears the follow-up.
+    const body = {};
+    cdetail.querySelectorAll('[data-k]').forEach(el => { if (el.value !== String(c[el.dataset.k] ?? '')) body[el.dataset.k] = el.value; });
+    if (!Object.keys(body).length) return;
+    const r = await fetch('/api/cases/' + id, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    if (r.ok) openCase(id); else document.getElementById('cerr').textContent = (await r.json()).error;
+  };
+}
+</script>
+</body>
+</html>
