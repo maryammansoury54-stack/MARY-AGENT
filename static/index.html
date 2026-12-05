@@ -203,6 +203,26 @@ function listingSummary(l) {
   return `<br><small>خوانده‌شده ${esc(l.read_on || '')}: ${bits.join('، ')}</small>`;
 }
 
+// A check-up Draft: what the Host will read, plus the Owner-only note.
+const LEVEL_FA = {ready: '🟢 آماده', partly_ready: '🟡 تاحدی آماده', not_ready: '🔴 آماده نیست'};
+const LINE_FA = {ai_search: 'جست‌وجوی هوش مصنوعی', rules_and_fees: 'قوانین و هزینه‌ها', guest_complaints: 'شکایت مهمان‌ها', overall: 'کلی'};
+const DRAFT_FA = {waiting: 'منتظر تأیید تو', replaced: 'جایگزین شد'};
+function draftView(d) {
+  const k = d.checkup, list = xs => `<ul>${(xs || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+  if (d.status !== 'waiting') return `<p><small>${esc(d.day)} — پیش‌نویس چک‌آپ (${DRAFT_FA[d.status] || esc(d.status)})</small></p>`;
+  return `<details open><summary>${esc(d.day)} — پیش‌نویس چک‌آپ «${esc(k.listing_name)}» (${DRAFT_FA.waiting}) — زبان: ${esc(k.language)}</summary>
+    <div dir="auto" style="border:1px solid #ddd;border-radius:8px;padding:8px;margin:6px 0">
+      <ul>${Object.keys(LINE_FA).map(x => `<li><b>${LINE_FA[x]}:</b> ${LEVEL_FA[(k.status[x] || {}).level] || ''} — <span dir="auto">${esc((k.status[x] || {}).text)}</span></li>`).join('')}</ul>
+      <b>نقطه‌های قوت</b>${list(k.whats_working)}
+      <b>سه کار سریع</b>${list(k.quick_wins)}
+      <b>بررسی کامل</b><p dir="auto">${esc(k.full_review)}</p>
+      ${(k.open_questions || []).length ? '<b>سؤال‌های باز</b>' + list(k.open_questions) : ''}
+      <p dir="auto"><i>${esc(k.invitation)}</i></p>
+    </div>
+    ${d.owner_note ? `<p dir="auto" style="background:#fff7dd;padding:6px;border-radius:6px"><b>یادداشت فقط برای تو:</b><br>${esc(d.owner_note).split(String.fromCharCode(10)).join('<br>')}</p>` : ''}
+  </details>`;
+}
+
 // System lines in the history are stored as short English codes; show them in Persian.
 function histFa(t) {
   if (t === 'opened') return 'پرونده باز شد';
@@ -213,6 +233,7 @@ function histFa(t) {
   m = t.match(/^follow-up -> (\S+): (.*)$/);
   if (m) return `پیگیری ← ${m[1]}: ${m[2]}`;
   if (t === 'follow-up cleared') return 'پیگیری پاک شد';
+  if (t === 'check-up draft written') return 'پیش‌نویس چک‌آپ نوشته شد';
   m = t.match(/^edited: (.*)$/);
   if (m) return 'ویرایش: ' + m[1].split(', ').map(f => (FIELDS.find(x => x[0] === f) || [f, f])[1]).join('، ');
   return t;
@@ -236,6 +257,7 @@ async function openCase(id) {
     </div>
     <div class="row"><button class="btn primary" id="saveCase">ذخیره</button><span class="err" id="cerr"></span></div>
     <div class="block"><h4>ملک‌ها</h4>${props ? `<ul>${props}</ul>` : '<p class="empty">ملکی ثبت نشده.</p>'}</div>
+    ${(c.drafts || []).length ? `<div class="block"><h4>پیش‌نویس‌ها</h4>${c.drafts.slice().reverse().map(draftView).join('')}</div>` : ''}
     <div class="block"><h4>خدمت‌ها</h4>${c.services.length ? `<ul>${c.services.map(s => `<li>${FA[s.service] || esc(s.service)}${s.note ? ': ' + esc(s.note) : ''} <small>(${esc(s.day)})</small></li>`).join('')}</ul>` : '<p class="empty">هنوز خدمتی ثبت نشده.</p>'}</div>
     <div class="block"><h4>تاریخچه</h4>${c.history.length ? `<ul>${c.history.slice().reverse().map(h => `<li><small>${esc(h.day)}</small> ${esc(histFa(h.text))}</li>`).join('')}</ul>` : '<p class="empty">خالی.</p>'}</div>`;
   document.getElementById('back').onclick = () => { cdetail.hidden = true; clist.hidden = false; loadCases(); };

@@ -5,10 +5,12 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from casefiles import (LISTING_FACTS, PLATFORMS, PROFILE_FIELDS, RENTAL_MODES, SERVICES, STAGES,
-                       CaseBook)
+from casefiles import (CHECKUP_LEVELS, CHECKUP_STATUS_LINES, LISTING_FACTS, PLATFORMS, PROFILE_FIELDS,
+                       RENTAL_MODES, SERVICES, STAGES, CaseBook)
+from distances import Walker, osm_get
 from listings import ListingBlocked, ListingReader, firecrawl_fetch
 from memory import Memory
+from web_search import Searcher, SearchFailed, firecrawl_search
 
 BASE = Path(__file__).parent
 PERSONA_FILE = BASE / "persona.md"
@@ -38,6 +40,22 @@ _LISTING_FACTS = {
     "category_scores": {"type": "object", "description": "e.g. {\"cleanliness\": 4.6, \"location\": 4.9}"},
     "room_layout": {"type": "string", "description": "beds and rooms as the page states them"},
 }
+
+_TEXTS = {"type": "array", "items": _S}
+_STATUS_LINE = {"type": "object", "properties": {
+    "level": {"type": "string", "enum": list(CHECKUP_LEVELS)}, "text": _S}, "required": ["level", "text"]}
+_CHECKUP = {"type": "object", "description": "The check-up, in the Host's language.", "properties": {
+    "language": _S, "listing_name": _S,
+    "status": {"type": "object", "properties": {k: _STATUS_LINE for k in CHECKUP_STATUS_LINES},
+               "required": list(CHECKUP_STATUS_LINES)},
+    "whats_working": {**_TEXTS, "description": "two or three genuine points"},
+    "quick_wins": {**_TEXTS, "description": "exactly three, each with where in Airbnb/Booking to do it"},
+    "full_review": {"type": "string", "description": "one short paragraph: what a public check-up "
+                    "cannot see (base prices, discounts, calendar, message templates)"},
+    "open_questions": {**_TEXTS, "description": "facts only the Host knows; may be empty"},
+    "invitation": {"type": "string", "description": "invitation to the free first call"},
+}, "required": ["language", "listing_name", "status", "whats_working", "quick_wins", "full_review",
+                "open_questions", "invitation"]}
 
 TOOLS = [
     _fn("remember", "Save a lasting fact about the Owner or how they like to work (not about a "
@@ -74,11 +92,28 @@ TOOLS = [
         "(replaces the previous reading). The Listing must already be attached to a Property "
         "(add_listing). Only facts visible on the page; never guess. Leave out anything unknown.",
         {"url": _S, **_LISTING_FACTS}, ["url"]),
+    _fn("search_web", "Search the web. Use it before writing the check-up's 2026 rules and fees "
+        "section, because those rules keep changing; never write them from memory.",
+        {"query": _S}, ["query"]),
+    _fn("measure_walk", "Measure the walking time between two places on the map. Use it for every "
+        "distance in a check-up; never guess or copy the Host's estimate.",
+        {"from_place": {"type": "string", "description": "the listing's address or area, with the city"},
+         "to_place": {"type": "string", "description": "the place, with the city"},
+         "platform": {"type": "string", "enum": list(PLATFORMS),
+                      "description": "the listing's platform (Airbnb locations are approximate)"}},
+        ["from_place", "to_place"]),
+    _fn("save_checkup_draft", "Save the free check-up as a Draft in the Property Holder's Case File. "
+        "It waits there for the Owner's Approval; it is never sent from here. A new Draft for the same "
+        "Listing replaces the waiting one.",
+        {"case_id": _I, "listing_url": _S, "checkup": _CHECKUP,
+         "owner_note": {"type": "string", "description": "for the Owner only, in Persian, never for the "
+                        "Host: the sources of the rules section and anything the Owner should check"}},
+        ["case_id", "listing_url", "checkup"]),
 ]
 
 
 class Mary:
-    def __init__(self, client=None, data_dir=None, fetch=None):
+    def __init__(self, client=None, data_dir=None, fetch=None, search=None, map_get=None, site_url=None):
         if client is None:
             from openai import OpenAI
             # An empty OPENAI_BASE_URL would break the client; fall back to OpenAI.
@@ -91,6 +126,10 @@ class Mary:
         self.memory = Memory(data_dir)
         self.cases = CaseBook(data_dir / "cases.db")
         self.listings = ListingReader(fetch or firecrawl_fetch(os.getenv("FIRECRAWL_API_KEY")))
+        self.searcher = Searcher(search or firecrawl_search(os.getenv("FIRECRAWL_API_KEY")))
+        self.walker = Walker(map_get or osm_get())
+        site_url = os.getenv("XENIA_SITE_URL", "") if site_url is None else site_url
+        self.consultation_link = f"{site_url.strip().rstrip('/')}/consultation" if site_url.strip() else None
         self._lock = threading.Lock()
 
     def _agenda(self) -> str:
@@ -107,8 +146,15 @@ class Mary:
             f"{persona}\n\n"
             f"## حافظه‌ی دائمی درباره‌ی صاحبت\n{self.memory.facts_text()}\n\n"
             f"## نزدیک‌ترین پیگیری‌ها\n{self._agenda()}\n\n"
+            f"## لینک تماس رایگان Xenia\n{self._consultation_text()}\n\n"
             f"## زمان فعلی\n{now}"
         )
+
+    def _consultation_text(self):
+        if self.consultation_link:
+            return f"دعوت آخر چک‌آپ باید این لینک را داشته باشد: {self.consultation_link}"
+        return ("نشانی سایت هنوز تنظیم نشده؛ در دعوت آخر چک‌آپ بنویس که مالک برای تماس رایگان "
+                "به همین ایمیل جواب بدهد.")
 
     def _run_tool(self, name: str, args: dict) -> str:
         """Each tool in TOOLS is run by the method tool_<name> below."""
@@ -177,6 +223,32 @@ class Mary:
     def tool_save_listing_facts(self, url, **facts):
         self.cases.save_listing_facts(url, facts)
         return "listing facts saved"
+
+    def tool_search_web(self, query):
+        try:
+            results = self.searcher.search(query)
+        except SearchFailed as e:
+            return (f"error: {e}. Do not write the rules section from memory; tell the Owner the "
+                    "search failed and try again later.")
+        return json.dumps(results, ensure_ascii=False) if results else "no results; try other words"
+
+    def tool_measure_walk(self, from_place, to_place, platform=None):
+        try:
+            return self.walker.walk(from_place, to_place, platform)["text"]
+        except ValueError:
+            raise
+        except Exception as e:  # the map service did not answer
+            return f"error: the map service failed ({e}); leave this distance out"
+
+    def tool_save_checkup_draft(self, case_id, listing_url, checkup, owner_note=None):
+        if self.consultation_link and self.consultation_link not in str(checkup.get("invitation", "")):
+            return f"error: the invitation must include the free call link {self.consultation_link}"
+        if not self.consultation_link:
+            reminder = ("یادآوری: نشانی سایت Xenia هنوز تنظیم نشده (XENIA_SITE_URL در فایل .env)، "
+                        "برای همین دعوت از مالک می‌خواهد به همین ایمیل جواب بدهد.")
+            owner_note = f"{owner_note}\n\n{reminder}" if owner_note else reminder
+        self.cases.save_checkup_draft(case_id, listing_url, checkup, owner_note)
+        return "check-up draft saved; it waits for the Owner's Approval"
 
     def chat(self, channel: str, user_text: str) -> str:
         with self._lock:

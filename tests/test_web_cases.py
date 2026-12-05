@@ -68,3 +68,17 @@ def test_the_panel_can_clear_a_follow_up(mary, web):
 
     assert r.status_code == 200
     assert web.get(f"/api/cases/{marco['id']}").json["follow_up_date"] is None
+
+
+def test_a_waiting_checkup_draft_shows_in_the_case_file(mary, web):
+    from test_checkup_drafts import URL, checkup
+
+    marco = mary.cases.create("Marco")
+    prop = mary.cases.add_property(marco["id"], city="Rome", kind="apartment", rental_mode="short_term")
+    mary.cases.add_listing(prop["id"], URL, platform="airbnb")
+    mary.cases.save_checkup_draft(marco["id"], URL, checkup(), owner_note="Sources: eur-lex")
+
+    [draft] = web.get(f"/api/cases/{marco['id']}").json["drafts"]
+    assert draft["status"] == "waiting"
+    assert draft["checkup"]["listing_name"] == "Sunny loft near Trastevere"
+    assert draft["owner_note"] == "Sources: eur-lex"

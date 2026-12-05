@@ -121,3 +121,93 @@ def test_upcoming_follow_ups_are_in_marys_view(tmp_path):
 
     system = model.sent[0][0]["content"]
     assert "Marco Rossi" in system and "2026-12-10" in system
+
+
+def test_mary_searches_the_web_and_sees_the_sources(tmp_path):
+    def search(query, limit):
+        return [{"title": "EU rules", "url": "https://eur-lex.europa.eu/eli/reg/2024/1028/oj",
+                 "description": "Applies from 20 May 2026."}]
+
+    model = ScriptedModel(calls(("search_web", {"query": "EU short-term rental rules 2026"})), says("ok"))
+    mary = Mary(client=model, data_dir=tmp_path, fetch=page_fetch, search=search)
+
+    mary.chat("web", "what are the 2026 rules?")
+
+    assert "https://eur-lex.europa.eu/eli/reg/2024/1028/oj" in tool_results(model)[-1]
+
+
+def test_a_failed_search_tells_mary_not_to_write_rules_from_memory(tmp_path):
+    def search(query, limit):
+        raise RuntimeError("rate limited")
+
+    model = ScriptedModel(calls(("search_web", {"query": "rules"})), says("ok"))
+    mary = Mary(client=model, data_dir=tmp_path, fetch=page_fetch, search=search)
+
+    mary.chat("web", "rules?")
+
+    result = tool_results(model)[-1].lower()
+    assert "failed" in result and "memory" in result
+
+
+def test_mary_measures_a_walk_herself(tmp_path):
+    def map_get(url, params):
+        if "nominatim" in url:
+            return [{"lat": "41.889", "lon": "12.470"}]
+        return {"code": "Ok", "routes": [{"distance": 900.0, "duration": 700.0}]}
+
+    model = ScriptedModel(calls(("measure_walk", {"from_place": "Trastevere, Rome",
+                                                  "to_place": "Colosseum, Rome",
+                                                  "platform": "airbnb"})), says("ok"))
+    mary = Mary(client=model, data_dir=tmp_path, fetch=page_fetch, map_get=map_get)
+
+    mary.chat("web", "how far is the Colosseum?")
+
+    result = tool_results(model)[-1]
+    assert "about 15 min" in result and "approximate" in result
+
+
+def _mary_with_marcos_listing(tmp_path, model, site_url):
+    mary = Mary(client=model, data_dir=tmp_path, fetch=page_fetch, site_url=site_url)
+    marco = mary.cases.create("Marco")
+    prop = mary.cases.add_property(marco["id"], city="Rome", kind="apartment", rental_mode="short_term")
+    mary.cases.add_listing(prop["id"], LISTING, platform="airbnb")
+    return mary
+
+
+def _checkup(invitation):
+    line = {"level": "partly_ready", "text": "x"}
+    return {"language": "English", "listing_name": "Sunny loft",
+            "status": {k: line for k in ("ai_search", "rules_and_fees", "guest_complaints", "overall")},
+            "whats_working": ["a", "b"], "quick_wins": ["1", "2", "3"],
+            "full_review": "A full review also looks at prices.", "open_questions": [],
+            "invitation": invitation}
+
+
+def test_the_invitation_must_carry_the_consultation_link_when_it_is_set(tmp_path):
+    no_link = calls(("save_checkup_draft", {"case_id": 1, "listing_url": LISTING,
+                                            "checkup": _checkup("Book a free call.")}))
+    with_link = calls(("save_checkup_draft", {"case_id": 1, "listing_url": LISTING, "checkup": _checkup(
+        "Your first 30-minute call is free: https://xenia.example/consultation")}))
+    model = ScriptedModel(no_link, with_link, says("ok"))
+    mary = _mary_with_marcos_listing(tmp_path, model, site_url="https://xenia.example/")
+
+    mary.chat("web", "write Marco's check-up")
+
+    first, second = tool_results(model)
+    assert "error" in first and "https://xenia.example/consultation" in first
+    assert "error" not in second
+    assert [d["status"] for d in mary.cases.get(1)["drafts"]] == ["waiting"]
+    assert "https://xenia.example/consultation" in model.sent[0][0]["content"]
+
+
+def test_without_a_site_address_the_owner_note_says_so(tmp_path):
+    model = ScriptedModel(calls(("save_checkup_draft", {
+        "case_id": 1, "listing_url": LISTING, "checkup": _checkup("Just reply to this email."),
+        "owner_note": "Sources: eur-lex"})), says("ok"))
+    mary = _mary_with_marcos_listing(tmp_path, model, site_url="")
+
+    mary.chat("web", "write Marco's check-up")
+
+    [draft] = mary.cases.get(1)["drafts"]
+    assert draft["owner_note"].startswith("Sources: eur-lex")
+    assert "XENIA_SITE_URL" in draft["owner_note"]

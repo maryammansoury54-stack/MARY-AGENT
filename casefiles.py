@@ -16,6 +16,11 @@ PLATFORMS = ("airbnb", "booking")
 LISTING_FACTS = ("title", "unit_name", "location", "room_layout", "photo_count", "cover_photo",
                  "amenities", "house_rules", "rating", "review_count", "category_scores",
                  "review_themes", "registration_number", "description_summary")
+# The free check-up, in the format of the Owner's xenia-2026-checkup skill.
+CHECKUP_LEVELS = ("ready", "partly_ready", "not_ready")
+CHECKUP_STATUS_LINES = ("ai_search", "rules_and_fees", "guest_complaints", "overall")
+CHECKUP_TEXTS = ("language", "listing_name", "full_review", "invitation")
+CHECKUP_PARTS = CHECKUP_TEXTS + ("status", "whats_working", "quick_wins", "open_questions")
 SERVICES = ("free_checkup", "listing_optimization", "new_listing_setup", "rental_consulting", "other")
 
 NEAREST_FOLLOW_UP_FIRST = "ORDER BY follow_up_date IS NULL, follow_up_date, name"
@@ -59,6 +64,28 @@ def _refuse_secrets(text):
                          "those. Leave it out and keep only what Xenia needs.")
 
 
+def _check_checkup(checkup):
+    unknown = set(checkup) - set(CHECKUP_PARTS)
+    if unknown:
+        raise ValueError(f"a check-up has no part {', '.join(sorted(unknown))}; "
+                         f"its parts are {', '.join(CHECKUP_PARTS)}")
+    for part in CHECKUP_TEXTS:
+        if not str(checkup.get(part) or "").strip():
+            raise ValueError(f"the check-up needs its {part}")
+    status = checkup.get("status") or {}
+    if set(status) != set(CHECKUP_STATUS_LINES):
+        raise ValueError(f"the check-up needs exactly these status lines: {', '.join(CHECKUP_STATUS_LINES)}")
+    for line, value in status.items():
+        _check((value or {}).get("level"), CHECKUP_LEVELS, f"level for {line}")
+        if not str(value.get("text") or "").strip():
+            raise ValueError(f"the status line {line} needs a short sentence")
+    if len(checkup.get("quick_wins") or []) != 3:
+        raise ValueError("the check-up has exactly three quick wins")
+    if not 2 <= len(checkup.get("whats_working") or []) <= 3:
+        raise ValueError("the check-up names two or three things that work")
+    _refuse_secrets(json.dumps(checkup, ensure_ascii=False))
+
+
 def _digits(text):
     return re.sub(r"\D", "", text or "")
 
@@ -96,6 +123,13 @@ class CaseBook:
                 case_id INTEGER NOT NULL REFERENCES cases(id),
                 service TEXT NOT NULL, note TEXT, day TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS drafts (
+                id INTEGER PRIMARY KEY,
+                case_id INTEGER NOT NULL REFERENCES cases(id),
+                listing_url TEXT NOT NULL,
+                body TEXT NOT NULL, owner_note TEXT,
+                status TEXT NOT NULL DEFAULT 'waiting', day TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS history (
                 id INTEGER PRIMARY KEY,
                 case_id INTEGER NOT NULL REFERENCES cases(id),
@@ -119,6 +153,10 @@ class CaseBook:
         case["properties"] = self._properties(case_id)
         case["services"] = [dict(s) for s in self._db.execute(
             "SELECT service, note, day FROM services WHERE case_id = ? ORDER BY id", (case_id,))]
+        case["drafts"] = [
+            {"id": d["id"], "listing_url": d["listing_url"], "status": d["status"], "day": d["day"],
+             "checkup": json.loads(d["body"]), "owner_note": d["owner_note"]}
+            for d in self._db.execute("SELECT * FROM drafts WHERE case_id = ? ORDER BY id", (case_id,))]
         case["history"] = [dict(h) for h in self._db.execute(
             "SELECT day, text FROM history WHERE case_id = ? ORDER BY id", (case_id,))]
         return case
@@ -294,3 +332,23 @@ class CaseBook:
             self._db.execute("INSERT INTO services (case_id, service, note, day) VALUES (?, ?, ?, ?)",
                              (case_id, service, note, self.today().isoformat()))
             self._log(case_id, f"service: {service}" + (f" ({note})" if note else ""))
+
+    def save_checkup_draft(self, case_id, listing_url, checkup, owner_note=None):
+        """Keep a free check-up Draft in the Case File until the Owner approves it.
+        A new Draft for the same Listing replaces the one still waiting."""
+        _check_checkup(checkup)
+        _refuse_secrets(owner_note)
+        with self._lock, self._db:
+            self._require_case(case_id)
+            if not self._db.execute(
+                    "SELECT 1 FROM listings l JOIN properties p ON p.id = l.property_id "
+                    "WHERE l.url = ? AND p.case_id = ?", (listing_url, case_id)).fetchone():
+                raise ValueError(f"case file #{case_id} has no listing {listing_url!r}")
+            self._db.execute("UPDATE drafts SET status = 'replaced' "
+                             "WHERE case_id = ? AND listing_url = ? AND status = 'waiting'",
+                             (case_id, listing_url))
+            self._db.execute(
+                "INSERT INTO drafts (case_id, listing_url, body, owner_note, day) VALUES (?, ?, ?, ?, ?)",
+                (case_id, listing_url, json.dumps(checkup, ensure_ascii=False), owner_note,
+                 self.today().isoformat()))
+            self._log(case_id, "check-up draft written")
