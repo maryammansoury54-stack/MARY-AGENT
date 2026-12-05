@@ -193,6 +193,16 @@ async function loadCases() {
   clist.querySelectorAll('.case').forEach(el => el.onclick = () => openCase(el.dataset.id));
 }
 
+// What Mary read on a Listing, in one short line.
+function listingSummary(l) {
+  if (!l.facts) return ' <small>(هنوز خوانده نشده)</small>';
+  const f = l.facts, bits = [];
+  if (f.title) bits.push('«' + esc(f.title) + '»');
+  if (f.rating) bits.push(`امتیاز ${esc(f.rating)}${f.review_count ? ' از ' + esc(f.review_count) + ' نظر' : ''}`);
+  bits.push(f.registration_number ? 'شماره‌ی ثبت: ' + esc(f.registration_number) : 'شماره‌ی ثبت: ندارد');
+  return `<br><small>خوانده‌شده ${esc(l.read_on || '')}: ${bits.join('، ')}</small>`;
+}
+
 // System lines in the history are stored as short English codes; show them in Persian.
 function histFa(t) {
   if (t === 'opened') return 'پرونده باز شد';
@@ -214,7 +224,7 @@ async function openCase(id) {
   const c = await (await fetch('/api/cases/' + id)).json();
   clist.hidden = true; cdetail.hidden = false;
   const props = c.properties.map(p => `<li>${esc(p.kind || 'ملک')} در ${esc(p.city || '؟')}، ${FA[p.rental_mode] || esc(p.rental_mode)}
-      ${p.listings.map(l => `<br><a href="${/^https?:\/\//i.test(l.url) ? esc(l.url) : '#'}" target="_blank" rel="noopener">${FA[l.platform] || esc(l.platform)}</a>`).join('')}</li>`).join('');
+      ${p.listings.map(l => `<br><a href="${/^https?:\/\//i.test(l.url) ? esc(l.url) : '#'}" target="_blank" rel="noopener">${FA[l.platform] || esc(l.platform)}</a>${listingSummary(l)}`).join('')}</li>`).join('');
   cdetail.innerHTML = `
     <button class="btn" id="back" style="width:auto">← همه‌ی پرونده‌ها</button>
     <h3 style="margin-top:14px">${esc(c.name)}</h3>

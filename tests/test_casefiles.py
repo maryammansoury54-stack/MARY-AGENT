@@ -74,7 +74,8 @@ def test_a_hosts_property_carries_its_listings(book):
     book.add_listing(prop["id"], "https://www.airbnb.com/rooms/123", platform="airbnb")
 
     [flat] = book.get(marco["id"])["properties"]
-    assert flat["listings"] == [{"url": "https://www.airbnb.com/rooms/123", "platform": "airbnb"}]
+    assert flat["listings"] == [{"url": "https://www.airbnb.com/rooms/123", "platform": "airbnb",
+                                 "facts": None, "read_on": None}]
 
 
 def test_unknown_rental_modes_and_platforms_are_refused(book):
@@ -131,6 +132,7 @@ def test_profile_edits_and_notes_are_kept(tmp_path):
     "Airbnb password: hunter2",
     "رمز حسابش 12345 است",
     "IBAN IT60 X054 2811 1010 0000 0123 456",
+    "pay to IT60X0542811101000000123456 please",
 ])
 def test_secrets_never_get_into_a_case_file(book, secret):
     marco = book.create("Marco")
@@ -200,6 +202,56 @@ def test_an_edit_can_change_profile_stage_and_follow_up_together(book):
     assert book.get(marco["id"])["follow_up_date"] is None
     with pytest.raises(ValueError):
         book.edit(marco["id"], {"follow_up_action": "call"})  # no date to attach it to
+
+
+def _marco_with_listing(book, url="https://www.airbnb.com/rooms/12345"):
+    marco = book.create("Marco")
+    prop = book.add_property(marco["id"], city="Rome", kind="apartment", rental_mode="short_term")
+    book.add_listing(prop["id"], url, platform="airbnb")
+    return marco
+
+
+def test_what_mary_read_on_a_listing_is_kept_with_the_date(tmp_path):
+    book = CaseBook(tmp_path / "cases.db", today=lambda: date(2026, 12, 6))
+    marco = _marco_with_listing(book)
+
+    book.save_listing_facts("https://www.airbnb.com/rooms/12345", {
+        "title": "Sunny loft near Trastevere", "photo_count": 14, "rating": 4.71,
+        "review_count": 38, "amenities": ["wifi", "kitchen"], "registration_number": None})
+
+    [listing] = book.get(marco["id"])["properties"][0]["listings"]
+    assert listing["facts"]["title"] == "Sunny loft near Trastevere"
+    assert listing["facts"]["photo_count"] == 14
+    assert listing["read_on"] == "2026-12-06"
+
+
+def test_reading_a_listing_again_replaces_the_old_facts(book):
+    marco = _marco_with_listing(book)
+    book.save_listing_facts("https://www.airbnb.com/rooms/12345", {"title": "Old", "photo_count": 9})
+
+    book.save_listing_facts("https://www.airbnb.com/rooms/12345", {"title": "New"})
+
+    facts = book.get(marco["id"])["properties"][0]["listings"][0]["facts"]
+    assert facts == {"title": "New"}
+
+
+def test_listing_facts_need_a_known_listing_known_fields_and_no_secrets(book):
+    _marco_with_listing(book)
+    url = "https://www.airbnb.com/rooms/12345"
+
+    with pytest.raises(ValueError):
+        book.save_listing_facts("https://www.airbnb.com/rooms/999", {"title": "x"})
+    with pytest.raises(ValueError):
+        book.save_listing_facts(url, {"host_password": "x"})
+    with pytest.raises(ValueError):
+        book.save_listing_facts(url, {"title": "Loft, door code password 1234"})
+
+
+@pytest.mark.parametrize("registration", ["IT058091C2AEJBZRF9", "IT058091C2ABCDEF12", "ES-HUTB-012345"])
+def test_a_listing_registration_number_is_not_mistaken_for_a_bank_account(book, registration):
+    _marco_with_listing(book)
+
+    book.save_listing_facts("https://www.airbnb.com/rooms/12345", {"registration_number": registration})
 
 
 def test_a_dropped_lead_loses_its_follow_up_and_cannot_get_a_new_one(book):

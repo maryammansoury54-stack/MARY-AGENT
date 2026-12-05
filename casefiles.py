@@ -1,4 +1,5 @@
 """Case Files: Mary's record of every Property Holder (see GLOSSARY.md)."""
+import json
 import re
 import sqlite3
 import threading
@@ -11,6 +12,10 @@ EDITABLE_FIELDS = PROFILE_FIELDS + ("stage",) + FOLLOW_UP_FIELDS
 STAGES = ("lead", "client", "former_client", "dropped_lead")
 RENTAL_MODES = ("short_term", "long_term", "not_rented", "undecided")
 PLATFORMS = ("airbnb", "booking")
+# What Mary notes from a Listing's public page (the facts the free check-up needs).
+LISTING_FACTS = ("title", "unit_name", "location", "room_layout", "photo_count", "cover_photo",
+                 "amenities", "house_rules", "rating", "review_count", "category_scores",
+                 "review_themes", "registration_number", "description_summary")
 SERVICES = ("free_checkup", "listing_optimization", "new_listing_setup", "rental_consulting", "other")
 
 NEAREST_FOLLOW_UP_FIRST = "ORDER BY follow_up_date IS NULL, follow_up_date, name"
@@ -34,12 +39,22 @@ def _luhn_ok(digits):
     return total % 10 == 0
 
 
+def _iban_ok(candidate):
+    """A real IBAN passes its mod-97 check; look-alikes (e.g. listing registration numbers) don't."""
+    s = re.sub(r"\s", "", candidate).upper()
+    if not 15 <= len(s) <= 34:
+        return False
+    digits = "".join(str(int(ch, 36)) for ch in s[4:] + s[:4])
+    return int(digits) % 97 == 1
+
+
 def _refuse_secrets(text):
     """Case Files never hold passwords, payment details or similar secrets."""
     if not text:
         return
     cards = (re.sub(r"\D", "", m) for m in _CARD.findall(text))
-    if _SECRET_WORDS.search(text) or _IBAN.search(text) or any(_luhn_ok(c) for c in cards):
+    ibans = (m.group(0) for m in _IBAN.finditer(text))
+    if _SECRET_WORDS.search(text) or any(_iban_ok(i) for i in ibans) or any(_luhn_ok(c) for c in cards):
         raise ValueError("this looks like a password or payment detail; Case Files never store "
                          "those. Leave it out and keep only what Xenia needs.")
 
@@ -73,7 +88,8 @@ class CaseBook:
             CREATE TABLE IF NOT EXISTS listings (
                 id INTEGER PRIMARY KEY,
                 property_id INTEGER NOT NULL REFERENCES properties(id),
-                url TEXT NOT NULL, platform TEXT NOT NULL
+                url TEXT NOT NULL, platform TEXT NOT NULL,
+                facts TEXT, read_on TEXT
             );
             CREATE TABLE IF NOT EXISTS services (
                 id INTEGER PRIMARY KEY,
@@ -87,6 +103,12 @@ class CaseBook:
                 text TEXT NOT NULL
             );
         """)
+        # Databases made before listing facts existed get the new columns.
+        have = {r["name"] for r in self._db.execute("PRAGMA table_info(listings)")}
+        for column in ("facts", "read_on"):
+            if column not in have:
+                self._db.execute(f"ALTER TABLE listings ADD COLUMN {column} TEXT")
+        self._db.commit()
 
     # ---------- reading ----------
     def get(self, case_id):
@@ -120,8 +142,12 @@ class CaseBook:
         for p in self._db.execute("SELECT * FROM properties WHERE case_id = ? ORDER BY id", (case_id,)):
             prop = dict(p)
             del prop["case_id"]
-            prop["listings"] = [dict(l) for l in self._db.execute(
-                "SELECT url, platform FROM listings WHERE property_id = ? ORDER BY id", (p["id"],))]
+            prop["listings"] = [
+                {"url": l["url"], "platform": l["platform"],
+                 "facts": json.loads(l["facts"]) if l["facts"] else None, "read_on": l["read_on"]}
+                for l in self._db.execute(
+                    "SELECT url, platform, facts, read_on FROM listings WHERE property_id = ? ORDER BY id",
+                    (p["id"],))]
             props.append(prop)
         return props
 
@@ -244,6 +270,19 @@ class CaseBook:
                 raise ValueError(f"no property #{property_id}")
             self._db.execute("INSERT INTO listings (property_id, url, platform) VALUES (?, ?, ?)",
                              (property_id, url, platform))
+
+    def save_listing_facts(self, url, facts):
+        """Keep what Mary read on a Listing's public page; a new reading replaces the old one."""
+        unknown = set(facts) - set(LISTING_FACTS)
+        if unknown:
+            raise ValueError(f"unknown listing facts {', '.join(sorted(unknown))}; "
+                             f"allowed: {', '.join(LISTING_FACTS)}")
+        _refuse_secrets(json.dumps(facts, ensure_ascii=False))
+        with self._lock, self._db:
+            cur = self._db.execute("UPDATE listings SET facts = ?, read_on = ? WHERE url = ?",
+                                   (json.dumps(facts, ensure_ascii=False), self.today().isoformat(), url))
+            if cur.rowcount == 0:
+                raise ValueError(f"no listing with url {url!r}; add it to a property first")
 
     def add_service(self, case_id, service, note=None):
         _check(service, SERVICES, "service")

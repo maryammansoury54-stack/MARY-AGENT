@@ -5,7 +5,9 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from casefiles import PLATFORMS, PROFILE_FIELDS, RENTAL_MODES, SERVICES, STAGES, CaseBook
+from casefiles import (LISTING_FACTS, PLATFORMS, PROFILE_FIELDS, RENTAL_MODES, SERVICES, STAGES,
+                       CaseBook)
+from listings import ListingBlocked, ListingReader, firecrawl_fetch
 from memory import Memory
 
 BASE = Path(__file__).parent
@@ -26,13 +28,23 @@ def _fn(name, description, properties, required=()):
 _S = {"type": "string"}
 _I = {"type": "integer"}
 _PROFILE = {f: _S for f in PROFILE_FIELDS}
+_NUM = {"type": "number"}
+_LISTING_FACTS = {
+    **{f: _S for f in LISTING_FACTS},
+    "photo_count": _I, "review_count": _I, "rating": _NUM,
+    "amenities": {"type": "array", "items": _S},
+    "review_themes": {"type": "array", "items": _S,
+                      "description": "recurring guest complaints or praise, in plain words"},
+    "category_scores": {"type": "object", "description": "e.g. {\"cleanliness\": 4.6, \"location\": 4.9}"},
+    "room_layout": {"type": "string", "description": "beds and rooms as the page states them"},
+}
 
 TOOLS = [
     _fn("remember", "Save a lasting fact about the Owner or how they like to work (not about a "
         "Property Holder: that goes in their Case File). One short self-contained sentence.",
         {"fact": _S}, ["fact"]),
     _fn("forget", "Delete a saved fact by its id, when it is wrong or outdated.", {"fact_id": _I}, ["fact_id"]),
-    _fn("find_case_files", "Search Case Files by name, city or email. Always search before creating, "
+    _fn("find_case_files", "Search Case Files by name, city, email or WhatsApp number. Always search before creating, "
         "so the same Property Holder never gets two Case Files.", {"query": _S}, ["query"]),
     _fn("get_case_file", "Read one full Case File: profile, properties, listings, services, "
         "follow-up and history.", {"case_id": _I}, ["case_id"]),
@@ -56,11 +68,17 @@ TOOLS = [
         ["case_id", "date", "action"]),
     _fn("add_note", "Add a short line to a Case File's history, e.g. 'check-up sent'.",
         {"case_id": _I, "text": _S}, ["case_id", "text"]),
+    _fn("read_listing", "Read the public page of an Airbnb or Booking.com Listing and get its text. "
+        "If it is blocked, ask the Owner to paste the listing text instead.", {"url": _S}, ["url"]),
+    _fn("save_listing_facts", "Save what you learned from a Listing's page into its Case File "
+        "(replaces the previous reading). The Listing must already be attached to a Property "
+        "(add_listing). Only facts visible on the page; never guess. Leave out anything unknown.",
+        {"url": _S, **_LISTING_FACTS}, ["url"]),
 ]
 
 
 class Mary:
-    def __init__(self, client=None, data_dir=None):
+    def __init__(self, client=None, data_dir=None, fetch=None):
         if client is None:
             from openai import OpenAI
             # An empty OPENAI_BASE_URL would break the client; fall back to OpenAI.
@@ -72,6 +90,7 @@ class Mary:
         data_dir = Path(data_dir or BASE / "data")
         self.memory = Memory(data_dir)
         self.cases = CaseBook(data_dir / "cases.db")
+        self.listings = ListingReader(fetch or firecrawl_fetch(os.getenv("FIRECRAWL_API_KEY")))
         self._lock = threading.Lock()
 
     def _agenda(self) -> str:
@@ -92,46 +111,72 @@ class Mary:
         )
 
     def _run_tool(self, name: str, args: dict) -> str:
-        c = self.cases
-        try:
-            if name == "remember":
-                return f"saved as #{self.memory.add_fact(args.get('fact', ''))['id']}"
-            if name == "forget":
-                return "deleted" if self.memory.remove_fact(args.get("fact_id", -1)) else "no fact with that id"
-            if name == "find_case_files":
-                found = c.search(args.get("query", ""))
-                return json.dumps([{k: r[k] for k in ("id", "name", "city", "stage", "email")}
-                                   for r in found], ensure_ascii=False) if found else "no match"
-            if name == "get_case_file":
-                case = c.get(args["case_id"])
-                return json.dumps(case, ensure_ascii=False) if case else "error: no such case file"
-            if name == "create_case_file":
-                profile = {k: v for k, v in args.items() if k in PROFILE_FIELDS and k != "name"}
-                return f"created case file #{c.create(args['name'], **profile)['id']}"
-            if name == "update_case_file":
-                c.update(args["case_id"], **{k: v for k, v in args.items() if k != "case_id"})
-                return "updated"
-            if name == "set_stage":
-                c.set_stage(args["case_id"], args["stage"])
-                return "stage set"
-            if name == "add_property":
-                p = c.add_property(args["case_id"], args.get("city"), args.get("kind"), args["rental_mode"])
-                return f"added property #{p['id']}"
-            if name == "add_listing":
-                c.add_listing(args["property_id"], args["url"], args["platform"])
-                return "listing added"
-            if name == "add_service":
-                c.add_service(args["case_id"], args["service"], args.get("note"))
-                return "service recorded"
-            if name == "set_follow_up":
-                c.set_follow_up(args["case_id"], args["date"], args["action"])
-                return "follow-up set"
-            if name == "add_note":
-                c.note(args["case_id"], args["text"])
-                return "noted"
+        """Each tool in TOOLS is run by the method tool_<name> below."""
+        handler = getattr(self, f"tool_{name}", None)
+        if handler is None:
             return f"error: unknown tool {name}"
+        try:
+            return handler(**args)
         except (ValueError, KeyError, TypeError) as e:
             return f"error: {e}"
+
+    # ---------- tools ----------
+    def tool_remember(self, fact):
+        return f"saved as #{self.memory.add_fact(fact)['id']}"
+
+    def tool_forget(self, fact_id):
+        return "deleted" if self.memory.remove_fact(fact_id) else "no fact with that id"
+
+    def tool_find_case_files(self, query):
+        found = self.cases.search(query)
+        return json.dumps([{k: r[k] for k in ("id", "name", "city", "stage", "email", "whatsapp")}
+                           for r in found], ensure_ascii=False) if found else "no match"
+
+    def tool_get_case_file(self, case_id):
+        case = self.cases.get(case_id)
+        return json.dumps(case, ensure_ascii=False) if case else "error: no such case file"
+
+    def tool_create_case_file(self, name, **profile):
+        return f"created case file #{self.cases.create(name, **profile)['id']}"
+
+    def tool_update_case_file(self, case_id, **profile):
+        self.cases.update(case_id, **profile)
+        return "updated"
+
+    def tool_set_stage(self, case_id, stage):
+        self.cases.set_stage(case_id, stage)
+        return "stage set"
+
+    def tool_add_property(self, case_id, rental_mode, city=None, kind=None):
+        return f"added property #{self.cases.add_property(case_id, city, kind, rental_mode)['id']}"
+
+    def tool_add_listing(self, property_id, url, platform):
+        self.cases.add_listing(property_id, url, platform)
+        return "listing added"
+
+    def tool_add_service(self, case_id, service, note=None):
+        self.cases.add_service(case_id, service, note)
+        return "service recorded"
+
+    def tool_set_follow_up(self, case_id, date, action):
+        self.cases.set_follow_up(case_id, date, action)
+        return "follow-up set"
+
+    def tool_add_note(self, case_id, text):
+        self.cases.note(case_id, text)
+        return "noted"
+
+    def tool_read_listing(self, url):
+        try:
+            page = self.listings.read(url)
+        except ListingBlocked as e:
+            return (f"blocked: {e}. Ask the Owner to paste the listing text (title, description, "
+                    "amenities, house rules, reviews) here, then save the facts from that.")
+        return f"{page['platform']} listing {page['url']}\n\n{page['text']}"
+
+    def tool_save_listing_facts(self, url, **facts):
+        self.cases.save_listing_facts(url, facts)
+        return "listing facts saved"
 
     def chat(self, channel: str, user_text: str) -> str:
         with self._lock:
