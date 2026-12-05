@@ -211,3 +211,42 @@ def test_without_a_site_address_the_owner_note_says_so(tmp_path):
     [draft] = mary.cases.get(1)["drafts"]
     assert draft["owner_note"].startswith("Sources: eur-lex")
     assert "XENIA_SITE_URL" in draft["owner_note"]
+
+
+def ai_answers(**quotes):
+    def ask(prompt):
+        return json.dumps({"answers": [{"key": k, "answer": "yes", "quote": q} for k, q in quotes.items()]})
+    return ask
+
+
+def test_mary_tests_a_listing_for_ai_and_files_the_score(tmp_path):
+    model = ScriptedModel(calls(("test_listing_for_ai", {"url": LISTING})),
+                          calls(("test_listing_for_ai", {"url": LISTING})), says("ok"))
+    mary = _mary_with_marcos_listing(tmp_path, model, site_url="")
+    mary.ai_test.ask = ai_answers(beds="Entire rental unit in Rome, 2 guests, 1 bedroom")
+
+    mary.chat("web", "test Marco's listing for AI, twice")
+
+    first, second = map(json.loads, tool_results(model))
+    assert (first["score"], first["total"], first["previous_score"]) == (1, 10, None)
+    assert second["previous_score"] == 1
+    assert any("parking" in q for q in first["unanswered_questions"])
+    tests = mary.cases.get(1)["properties"][0]["listings"][0]["ai_tests"]
+    assert [t["score"] for t in tests] == [1, 1]
+
+
+def test_a_blocked_listing_can_be_tested_from_pasted_text(tmp_path):
+    pasted = "Cosy flat. " * 30 + "Free parking in the street in front of the house."
+    model = ScriptedModel(calls(("test_listing_for_ai", {"url": LISTING})),
+                          calls(("test_listing_for_ai", {"url": LISTING, "pasted_text": pasted})), says("ok"))
+    mary = Mary(client=model, data_dir=tmp_path, fetch=blocked_fetch, site_url="",
+                ai_ask=ai_answers(parking="Free parking in the street in front of the house."))
+    marco = mary.cases.create("Marco")
+    prop = mary.cases.add_property(marco["id"], city="Rome", kind="apartment", rental_mode="short_term")
+    mary.cases.add_listing(prop["id"], LISTING, platform="airbnb")
+
+    mary.chat("web", "test it")
+
+    blocked, from_paste = tool_results(model)
+    assert "paste" in blocked.lower()
+    assert json.loads(from_paste)["score"] == 1

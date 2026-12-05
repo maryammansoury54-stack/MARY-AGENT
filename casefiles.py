@@ -123,6 +123,10 @@ class CaseBook:
                 case_id INTEGER NOT NULL REFERENCES cases(id),
                 service TEXT NOT NULL, note TEXT, day TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS ai_tests (
+                id INTEGER PRIMARY KEY,
+                listing_url TEXT NOT NULL, day TEXT NOT NULL, result TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS drafts (
                 id INTEGER PRIMARY KEY,
                 case_id INTEGER NOT NULL REFERENCES cases(id),
@@ -182,12 +186,18 @@ class CaseBook:
             del prop["case_id"]
             prop["listings"] = [
                 {"url": l["url"], "platform": l["platform"],
-                 "facts": json.loads(l["facts"]) if l["facts"] else None, "read_on": l["read_on"]}
+                 "facts": json.loads(l["facts"]) if l["facts"] else None, "read_on": l["read_on"],
+                 "ai_tests": self.ai_tests(l["url"])}
                 for l in self._db.execute(
                     "SELECT url, platform, facts, read_on FROM listings WHERE property_id = ? ORDER BY id",
                     (p["id"],))]
             props.append(prop)
         return props
+
+    def ai_tests(self, url):
+        """Every AI readiness test of a Listing, oldest first."""
+        return [{"day": t["day"], **json.loads(t["result"])} for t in self._db.execute(
+            "SELECT day, result FROM ai_tests WHERE listing_url = ? ORDER BY id", (url,))]
 
     def _require_case(self, case_id):
         row = self._db.execute("SELECT * FROM cases WHERE id = ?", (case_id,)).fetchone()
@@ -321,6 +331,14 @@ class CaseBook:
                                    (json.dumps(facts, ensure_ascii=False), self.today().isoformat(), url))
             if cur.rowcount == 0:
                 raise ValueError(f"no listing with url {url!r}; add it to a property first")
+
+    def save_ai_test(self, url, result):
+        """Keep every AI readiness test of a Listing, so before and after can be compared."""
+        with self._lock, self._db:
+            if not self._db.execute("SELECT 1 FROM listings WHERE url = ?", (url,)).fetchone():
+                raise ValueError(f"no listing with url {url!r}; add it to a property first")
+            self._db.execute("INSERT INTO ai_tests (listing_url, day, result) VALUES (?, ?, ?)",
+                             (url, self.today().isoformat(), json.dumps(result, ensure_ascii=False)))
 
     def add_service(self, case_id, service, note=None):
         _check(service, SERVICES, "service")

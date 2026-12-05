@@ -7,6 +7,7 @@ from pathlib import Path
 
 from casefiles import (CHECKUP_LEVELS, CHECKUP_STATUS_LINES, LISTING_FACTS, PLATFORMS, PROFILE_FIELDS,
                        RENTAL_MODES, SERVICES, STAGES, CaseBook)
+from ai_test import QUESTIONS, AiReadinessTest
 from distances import Walker, osm_get
 from listings import ListingBlocked, ListingReader, firecrawl_fetch
 from memory import Memory
@@ -102,6 +103,12 @@ TOOLS = [
          "platform": {"type": "string", "enum": list(PLATFORMS),
                       "description": "the listing's platform (Airbnb locations are approximate)"}},
         ["from_place", "to_place"]),
+    _fn("test_listing_for_ai", "Run the AI readiness test on a Listing: ten fixed guest questions, "
+        "answered by an AI from the listing text alone; an answer counts only if it quotes the listing. "
+        "Saves the score in the Case File (every test is kept, for before/after). Use it in every check-up. "
+        "If the page is blocked, ask the Owner to paste the listing text and pass it as pasted_text.",
+        {"url": _S, "pasted_text": {"type": "string", "description": "the listing text the Owner pasted"}},
+        ["url"]),
     _fn("save_checkup_draft", "Save the free check-up as a Draft in the Property Holder's Case File. "
         "It waits there for the Owner's Approval; it is never sent from here. A new Draft for the same "
         "Listing replaces the waiting one.",
@@ -113,7 +120,8 @@ TOOLS = [
 
 
 class Mary:
-    def __init__(self, client=None, data_dir=None, fetch=None, search=None, map_get=None, site_url=None):
+    def __init__(self, client=None, data_dir=None, fetch=None, search=None, map_get=None, site_url=None,
+                 ai_ask=None):
         if client is None:
             from openai import OpenAI
             # An empty OPENAI_BASE_URL would break the client; fall back to OpenAI.
@@ -128,6 +136,7 @@ class Mary:
         self.listings = ListingReader(fetch or firecrawl_fetch(os.getenv("FIRECRAWL_API_KEY")))
         self.searcher = Searcher(search or firecrawl_search(os.getenv("FIRECRAWL_API_KEY")))
         self.walker = Walker(map_get or osm_get())
+        self.ai_test = AiReadinessTest(ai_ask or self._ask_model)
         site_url = os.getenv("XENIA_SITE_URL", "") if site_url is None else site_url
         self.consultation_link = f"{site_url.strip().rstrip('/')}/consultation" if site_url.strip() else None
         self._lock = threading.Lock()
@@ -149,6 +158,12 @@ class Mary:
             f"## لینک تماس رایگان Xenia\n{self._consultation_text()}\n\n"
             f"## زمان فعلی\n{now}"
         )
+
+    def _ask_model(self, prompt):
+        """One plain question to the brain model, without tools (used by the AI readiness test)."""
+        resp = self.client.chat.completions.create(
+            model=self.model, messages=[{"role": "user", "content": prompt}])
+        return resp.choices[0].message.content or ""
 
     def _consultation_text(self):
         if self.consultation_link:
@@ -239,6 +254,26 @@ class Mary:
             raise
         except Exception as e:  # the map service did not answer
             return f"error: the map service failed ({e}); leave this distance out"
+
+    def tool_test_listing_for_ai(self, url, pasted_text=None):
+        if pasted_text and pasted_text.strip():
+            text = pasted_text
+        else:
+            try:
+                text = self.listings.read(url)["text"]
+            except ListingBlocked as e:
+                return (f"blocked: {e}. Ask the Owner to paste the listing text, then run this test "
+                        "again with it as pasted_text.")
+        earlier = self.cases.ai_tests(url)
+        result = self.ai_test.run(text)
+        self.cases.save_ai_test(url, result)
+        questions = dict(QUESTIONS)
+        return json.dumps({
+            "score": result["score"], "total": result["total"],
+            "previous_score": earlier[-1]["score"] if earlier else None,
+            "answered": [f"{a['question']} -> {a['answer']} (\"{a['quote']}\")" for a in result["answered"]],
+            "unanswered_questions": [questions[k] for k in result["missing"]],
+        }, ensure_ascii=False)
 
     def tool_save_checkup_draft(self, case_id, listing_url, checkup, owner_note=None):
         if self.consultation_link and self.consultation_link not in str(checkup.get("invitation", "")):

@@ -75,7 +75,7 @@ def test_a_hosts_property_carries_its_listings(book):
 
     [flat] = book.get(marco["id"])["properties"]
     assert flat["listings"] == [{"url": "https://www.airbnb.com/rooms/123", "platform": "airbnb",
-                                 "facts": None, "read_on": None}]
+                                 "facts": None, "read_on": None, "ai_tests": []}]
 
 
 def test_unknown_rental_modes_and_platforms_are_refused(book):
@@ -263,3 +263,20 @@ def test_a_dropped_lead_loses_its_follow_up_and_cannot_get_a_new_one(book):
     assert book.get(case["id"])["follow_up_date"] is None
     with pytest.raises(ValueError):
         book.set_follow_up(case["id"], "2026-12-20", "try again")
+
+
+def test_every_ai_test_of_a_listing_is_kept_so_before_and_after_show(tmp_path):
+    clock = [date(2026, 12, 6)]
+    book = CaseBook(tmp_path / "cases.db", today=lambda: clock[0])
+    marco = _marco_with_listing(book)
+    url = "https://www.airbnb.com/rooms/12345"
+
+    book.save_ai_test(url, {"score": 4, "total": 10, "answered": [], "missing": ["parking"]})
+    clock[0] = date(2026, 12, 20)
+    book.save_ai_test(url, {"score": 9, "total": 10, "answered": [], "missing": []})
+
+    [listing] = book.get(marco["id"])["properties"][0]["listings"]
+    assert [(t["day"], t["score"]) for t in listing["ai_tests"]] == [("2026-12-06", 4), ("2026-12-20", 9)]
+    assert listing["ai_tests"][0]["missing"] == ["parking"]
+    with pytest.raises(ValueError):
+        book.save_ai_test("https://www.airbnb.com/rooms/999", {"score": 1, "total": 10})

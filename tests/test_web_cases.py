@@ -82,3 +82,16 @@ def test_a_waiting_checkup_draft_shows_in_the_case_file(mary, web):
     assert draft["status"] == "waiting"
     assert draft["checkup"]["listing_name"] == "Sunny loft near Trastevere"
     assert draft["owner_note"] == "Sources: eur-lex"
+
+
+def test_the_ai_test_scores_show_under_the_listing(mary, web):
+    from test_checkup_drafts import URL
+
+    marco = mary.cases.create("Marco")
+    prop = mary.cases.add_property(marco["id"], city="Rome", kind="apartment", rental_mode="short_term")
+    mary.cases.add_listing(prop["id"], URL, platform="airbnb")
+    mary.cases.save_ai_test(URL, {"score": 4, "total": 10, "answered": [], "missing": []})
+    mary.cases.save_ai_test(URL, {"score": 9, "total": 10, "answered": [], "missing": []})
+
+    listing = web.get(f"/api/cases/{marco['id']}").json["properties"][0]["listings"][0]
+    assert [t["score"] for t in listing["ai_tests"]] == [4, 9]

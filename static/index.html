@@ -194,13 +194,21 @@ async function loadCases() {
 }
 
 // What Mary read on a Listing, in one short line.
+function aiTestLine(l) {
+  const t = l.ai_tests || [];
+  if (!t.length) return '';
+  const last = t[t.length - 1], prev = t[t.length - 2];
+  const fa = n => String(n).replace(/\d/g, d => '۰۱۲۳۴۵۶۷۸۹'[d]);
+  return `<br><small>آزمون هوش مصنوعی (${esc(last.day)}): ${prev ? fa(prev.score) + ' از ' + fa(prev.total) + ' ← ' : ''}<b>${fa(last.score)} از ${fa(last.total)}</b></small>`;
+}
+
 function listingSummary(l) {
-  if (!l.facts) return ' <small>(هنوز خوانده نشده)</small>';
+  if (!l.facts) return ' <small>(هنوز خوانده نشده)</small>' + aiTestLine(l);
   const f = l.facts, bits = [];
   if (f.title) bits.push('«' + esc(f.title) + '»');
   if (f.rating) bits.push(`امتیاز ${esc(f.rating)}${f.review_count ? ' از ' + esc(f.review_count) + ' نظر' : ''}`);
   bits.push(f.registration_number ? 'شماره‌ی ثبت: ' + esc(f.registration_number) : 'شماره‌ی ثبت: ندارد');
-  return `<br><small>خوانده‌شده ${esc(l.read_on || '')}: ${bits.join('، ')}</small>`;
+  return `<br><small>خوانده‌شده ${esc(l.read_on || '')}: ${bits.join('، ')}</small>` + aiTestLine(l);
 }
 
 // A check-up Draft: what the Host will read, plus the Owner-only note.
