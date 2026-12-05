@@ -95,3 +95,69 @@ def test_the_ai_test_scores_show_under_the_listing(mary, web):
 
     listing = web.get(f"/api/cases/{marco['id']}").json["properties"][0]["listings"][0]
     assert [t["score"] for t in listing["ai_tests"]] == [4, 9]
+
+
+class FakePdf:
+    def __init__(self, fail=False):
+        self.pages, self.fail = [], fail
+
+    def make(self, html):
+        if self.fail:
+            from pdf import PdfFailed
+            raise PdfFailed("Microsoft Edge was not found")
+        self.pages.append(html)
+        return b"%PDF fake"
+
+
+def _marco_with_a_draft(tmp_path, pdf):
+    from tests.test_checkup_drafts import URL, checkup
+    mary = Mary(client=object(), data_dir=tmp_path, pdf=pdf, logo=None)
+    marco = mary.cases.create("Marco")
+    prop = mary.cases.add_property(marco["id"], city="Rome", kind="apartment", rental_mode="short_term")
+    mary.cases.add_listing(prop["id"], URL, platform="airbnb")
+    mary.cases.save_checkup_draft(marco["id"], URL, checkup())
+    return mary, create_app(mary).test_client(), mary.cases.get(marco["id"])["drafts"][0]["id"]
+
+
+def test_approving_a_draft_makes_its_branded_pdf_from_the_exact_text(tmp_path):
+    pdf = FakePdf()
+    mary, web, draft_id = _marco_with_a_draft(tmp_path, pdf)
+    assert web.get(f"/api/drafts/{draft_id}/pdf").status_code == 404  # no PDF before Approval
+
+    r = web.post(f"/api/drafts/{draft_id}/approve")
+
+    assert r.status_code == 200 and r.json["drafts"][0]["status"] == "approved"
+    assert "Aggiungi le distanze" in pdf.pages[0]
+    got = web.get(f"/api/drafts/{draft_id}/pdf")
+    assert got.status_code == 200 and got.data == b"%PDF fake"
+    assert got.mimetype == "application/pdf"
+
+
+def test_the_owner_marks_it_sent_or_discards_it_and_wrong_order_is_refused(tmp_path):
+    mary, web, draft_id = _marco_with_a_draft(tmp_path, FakePdf())
+
+    assert web.post(f"/api/drafts/{draft_id}/sent").status_code == 400  # not approved yet
+    web.post(f"/api/drafts/{draft_id}/approve")
+    r = web.post(f"/api/drafts/{draft_id}/sent")
+
+    assert r.status_code == 200
+    assert [s["service"] for s in r.json["services"]] == ["free_checkup"]
+    refused = web.post(f"/api/drafts/{draft_id}/discard")
+    assert refused.status_code == 400 and "sent" in refused.json["error"]
+
+
+def test_when_the_pdf_cannot_be_made_the_draft_stays_waiting(tmp_path):
+    mary, web, draft_id = _marco_with_a_draft(tmp_path, FakePdf(fail=True))
+
+    r = web.post(f"/api/drafts/{draft_id}/approve")
+
+    assert r.status_code == 502 and "Edge" in r.json["error"]
+    assert mary.cases.get(1)["drafts"][0]["status"] == "waiting"
+
+
+def test_a_waiting_draft_can_be_discarded(tmp_path):
+    mary, web, draft_id = _marco_with_a_draft(tmp_path, FakePdf())
+
+    r = web.post(f"/api/drafts/{draft_id}/discard")
+
+    assert r.status_code == 200 and r.json["drafts"][0]["status"] == "discarded"

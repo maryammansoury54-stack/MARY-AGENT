@@ -20,7 +20,9 @@ LISTING_FACTS = ("title", "unit_name", "location", "room_layout", "photo_count",
 CHECKUP_LEVELS = ("ready", "partly_ready", "not_ready")
 CHECKUP_STATUS_LINES = ("ai_search", "rules_and_fees", "guest_complaints", "overall")
 CHECKUP_TEXTS = ("language", "listing_name", "full_review", "invitation")
-CHECKUP_PARTS = CHECKUP_TEXTS + ("status", "whats_working", "quick_wins", "open_questions")
+CHECKUP_HEADINGS = (("title",) + CHECKUP_STATUS_LINES + CHECKUP_LEVELS
+                    + ("whats_working", "quick_wins", "full_review", "open_questions"))
+CHECKUP_PARTS = CHECKUP_TEXTS + ("status", "whats_working", "quick_wins", "open_questions", "headings")
 SERVICES = ("free_checkup", "listing_optimization", "new_listing_setup", "rental_consulting", "other")
 
 NEAREST_FOLLOW_UP_FIRST = "ORDER BY follow_up_date IS NULL, follow_up_date, name"
@@ -83,6 +85,10 @@ def _check_checkup(checkup):
         raise ValueError("the check-up has exactly three quick wins")
     if not 2 <= len(checkup.get("whats_working") or []) <= 3:
         raise ValueError("the check-up names two or three things that work")
+    headings = checkup.get("headings")
+    if headings is not None and (set(headings) != set(CHECKUP_HEADINGS)
+                                 or not all(str(v or "").strip() for v in headings.values())):
+        raise ValueError(f"the check-up headings, if given, need all of: {', '.join(CHECKUP_HEADINGS)}")
     _refuse_secrets(json.dumps(checkup, ensure_ascii=False))
 
 
@@ -370,3 +376,35 @@ class CaseBook:
                 (case_id, listing_url, json.dumps(checkup, ensure_ascii=False), owner_note,
                  self.today().isoformat()))
             self._log(case_id, "check-up draft written")
+
+    def _move_draft(self, draft_id, allowed_from, to, log):
+        row = self._db.execute("SELECT case_id, status FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        if not row:
+            raise ValueError(f"no draft #{draft_id}")
+        if row["status"] not in allowed_from:
+            raise ValueError(f"draft #{draft_id} is {row['status']}; it must be "
+                             f"{' or '.join(allowed_from)} to become {to}")
+        self._db.execute("UPDATE drafts SET status = ? WHERE id = ?", (to, draft_id))
+        self._log(row["case_id"], log)
+        return row["case_id"]
+
+    def approve_draft(self, draft_id):
+        """The Owner's Approval: only the exact waiting text becomes the check-up to send."""
+        with self._lock, self._db:
+            self._move_draft(draft_id, ("waiting",), "approved", "check-up approved")
+
+    def mark_draft_sent(self, draft_id):
+        """The Owner sent the approved check-up; only now is the free check-up a Service."""
+        with self._lock, self._db:
+            case_id = self._move_draft(draft_id, ("approved",), "sent", "check-up sent")
+            self._db.execute("INSERT INTO services (case_id, service, note, day) VALUES (?, ?, ?, ?)",
+                             (case_id, "free_checkup", None, self.today().isoformat()))
+
+    def discard_draft(self, draft_id):
+        with self._lock, self._db:
+            self._move_draft(draft_id, ("waiting", "approved"), "discarded", "check-up discarded")
+
+    def draft(self, draft_id):
+        d = self._db.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        return d and {"id": d["id"], "case_id": d["case_id"], "listing_url": d["listing_url"],
+                      "status": d["status"], "day": d["day"], "checkup": json.loads(d["body"])}

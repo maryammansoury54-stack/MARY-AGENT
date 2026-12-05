@@ -1,7 +1,9 @@
 """Local web chat for Mary (only reachable from this computer)."""
 from pathlib import Path
 
-from flask import Flask, jsonify, request, send_from_directory
+from pdf import PdfFailed
+
+from flask import Flask, jsonify, request, send_file, send_from_directory
 
 STATIC = Path(__file__).parent / "static"
 
@@ -57,5 +59,37 @@ def create_app(mary):
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify(mary.cases.get(case_id))
+
+    def _draft_action(draft_id, act):
+        draft = mary.cases.draft(draft_id)
+        if not draft:
+            return jsonify({"error": "no such draft"}), 404
+        try:
+            act(draft_id)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        except PdfFailed as e:
+            return jsonify({"error": str(e)}), 502
+        return jsonify(mary.cases.get(draft["case_id"]))
+
+    @app.post("/api/drafts/<int:draft_id>/approve")
+    def approve_draft(draft_id):
+        return _draft_action(draft_id, mary.approve_checkup)
+
+    @app.post("/api/drafts/<int:draft_id>/sent")
+    def draft_sent(draft_id):
+        return _draft_action(draft_id, mary.cases.mark_draft_sent)
+
+    @app.post("/api/drafts/<int:draft_id>/discard")
+    def discard_draft(draft_id):
+        return _draft_action(draft_id, mary.cases.discard_draft)
+
+    @app.get("/api/drafts/<int:draft_id>/pdf")
+    def draft_pdf(draft_id):
+        draft = mary.cases.draft(draft_id)
+        path = mary.checkup_pdf_path(draft_id)
+        if not draft or draft["status"] not in ("approved", "sent") or not path.is_file():
+            return jsonify({"error": "this draft has no approved PDF"}), 404
+        return send_file(path, mimetype="application/pdf", download_name=f"xenia-checkup-{draft_id}.pdf")
 
     return app

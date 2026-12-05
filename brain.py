@@ -5,16 +5,20 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from casefiles import (CHECKUP_LEVELS, CHECKUP_STATUS_LINES, LISTING_FACTS, PLATFORMS, PROFILE_FIELDS,
+from casefiles import (CHECKUP_HEADINGS, CHECKUP_LEVELS, CHECKUP_STATUS_LINES, LISTING_FACTS, PLATFORMS, PROFILE_FIELDS,
                        RENTAL_MODES, SERVICES, STAGES, CaseBook)
 from ai_test import QUESTIONS, AiReadinessTest
 from distances import Walker, osm_get
 from listings import ListingBlocked, ListingReader, firecrawl_fetch
 from memory import Memory
+from pdf import PdfMaker
+from report import render_checkup
 from web_search import Searcher, SearchFailed, firecrawl_search
 
 BASE = Path(__file__).parent
 PERSONA_FILE = BASE / "persona.md"
+# The main Xenia folder is D:\xe1 (logos of the Xenia website); XENIA_LOGO in .env can point elsewhere.
+DEFAULT_LOGO = Path(r"D:\xe1\website-2026-11-11\public\brand\logo-light@2x.png")
 
 # How many recent messages are sent to the model, and how many are kept on disk.
 CONTEXT_MESSAGES = 30
@@ -55,8 +59,11 @@ _CHECKUP = {"type": "object", "description": "The check-up, in the Host's langua
                     "cannot see (base prices, discounts, calendar, message templates)"},
     "open_questions": {**_TEXTS, "description": "facts only the Host knows; may be empty"},
     "invitation": {"type": "string", "description": "invitation to the free first call"},
+    "headings": {"type": "object", "description": "the report's headings and level names in the Host's "
+                 "language, e.g. title = 'Is your listing ready for 2026?' translated",
+                 "properties": {k: _S for k in CHECKUP_HEADINGS}, "required": list(CHECKUP_HEADINGS)},
 }, "required": ["language", "listing_name", "status", "whats_working", "quick_wins", "full_review",
-                "open_questions", "invitation"]}
+                "open_questions", "invitation", "headings"]}
 
 TOOLS = [
     _fn("remember", "Save a lasting fact about the Owner or how they like to work (not about a "
@@ -121,7 +128,7 @@ TOOLS = [
 
 class Mary:
     def __init__(self, client=None, data_dir=None, fetch=None, search=None, map_get=None, site_url=None,
-                 ai_ask=None):
+                 ai_ask=None, pdf=None, logo=None):
         if client is None:
             from openai import OpenAI
             # An empty OPENAI_BASE_URL would break the client; fall back to OpenAI.
@@ -139,7 +146,29 @@ class Mary:
         self.ai_test = AiReadinessTest(ai_ask or self._ask_model)
         site_url = os.getenv("XENIA_SITE_URL", "") if site_url is None else site_url
         self.consultation_link = f"{site_url.strip().rstrip('/')}/consultation" if site_url.strip() else None
+        self.reports = data_dir / "reports"
+        self.pdf = pdf or PdfMaker()
+        logo = Path(logo or os.getenv("XENIA_LOGO", "") or DEFAULT_LOGO)
+        self.logo = logo.read_bytes() if logo.is_file() else None  # no logo is not a reason to stop
         self._lock = threading.Lock()
+
+    def approve_checkup(self, draft_id):
+        """The Owner's Approval: print the exact waiting text as the branded PDF, then approve it.
+        If the PDF cannot be made, the Draft stays waiting."""
+        draft = self.cases.draft(draft_id)
+        if not draft:
+            raise ValueError(f"no draft #{draft_id}")
+        if draft["status"] != "waiting":
+            raise ValueError(f"draft #{draft_id} is {draft['status']}; only a waiting draft can be approved")
+        page = render_checkup(draft["checkup"], self.cases.today().isoformat(), self.logo)
+        data = self.pdf.make(page)
+        self.reports.mkdir(parents=True, exist_ok=True)
+        self.checkup_pdf_path(draft_id).write_bytes(data)
+        self.cases.approve_draft(draft_id)
+        return draft["case_id"]
+
+    def checkup_pdf_path(self, draft_id):
+        return self.reports / f"checkup-{int(draft_id)}.pdf"
 
     def _agenda(self) -> str:
         rows = [c for c in self.cases.list() if c["follow_up_date"]][:AGENDA_SIZE]

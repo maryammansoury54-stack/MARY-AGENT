@@ -91,3 +91,59 @@ def test_a_new_draft_for_the_same_listing_replaces_the_waiting_one(book):
     drafts = book.get(1)["drafts"]
     assert [(d["checkup"]["listing_name"], d["status"]) for d in drafts] == [
         ("First try", "replaced"), ("Second try", "waiting")]
+
+
+def test_an_approved_draft_marked_sent_records_the_free_checkup(book):
+    book.save_checkup_draft(1, URL, checkup())
+    [draft] = book.get(1)["drafts"]
+
+    book.approve_draft(draft["id"])
+    assert book.get(1)["drafts"][0]["status"] == "approved"
+    assert book.get(1)["services"] == []
+
+    book.mark_draft_sent(draft["id"])
+    case = book.get(1)
+    assert case["drafts"][0]["status"] == "sent"
+    assert [s["service"] for s in case["services"]] == ["free_checkup"]
+    assert {"check-up approved", "check-up sent"} <= {h["text"] for h in case["history"]}
+
+
+def test_a_draft_cannot_be_sent_before_approval_or_discarded_after_sending(book):
+    book.save_checkup_draft(1, URL, checkup())
+    draft_id = book.get(1)["drafts"][0]["id"]
+
+    with pytest.raises(ValueError, match="approved"):
+        book.mark_draft_sent(draft_id)
+    book.approve_draft(draft_id)
+    book.mark_draft_sent(draft_id)
+    with pytest.raises(ValueError, match="sent"):
+        book.discard_draft(draft_id)
+    with pytest.raises(ValueError, match="no draft"):
+        book.approve_draft(999)
+
+
+@pytest.mark.parametrize("approve_first", [False, True])
+def test_a_waiting_or_approved_draft_can_be_discarded(book, approve_first):
+    book.save_checkup_draft(1, URL, checkup())
+    draft_id = book.get(1)["drafts"][0]["id"]
+    if approve_first:
+        book.approve_draft(draft_id)
+
+    book.discard_draft(draft_id)
+
+    case = book.get(1)
+    assert case["drafts"][0]["status"] == "discarded"
+    assert case["services"] == []
+    assert "check-up discarded" in [h["text"] for h in case["history"]]
+
+
+def test_a_draft_may_carry_its_headings_in_the_hosts_language(book):
+    headings = {k: f"H {k}" for k in ("title", "ai_search", "rules_and_fees", "guest_complaints",
+                                     "overall", "ready", "partly_ready", "not_ready", "whats_working",
+                                     "quick_wins", "full_review", "open_questions")}
+    book.save_checkup_draft(1, URL, checkup(headings=headings))
+    assert book.get(1)["drafts"][0]["checkup"]["headings"]["title"] == "H title"
+
+    del headings["title"]
+    with pytest.raises(ValueError, match="headings"):
+        book.save_checkup_draft(1, URL, checkup(headings=headings))

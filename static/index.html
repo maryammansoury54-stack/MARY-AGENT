@@ -214,9 +214,16 @@ function listingSummary(l) {
 // A check-up Draft: what the Host will read, plus the Owner-only note.
 const LEVEL_FA = {ready: '🟢 آماده', partly_ready: '🟡 تاحدی آماده', not_ready: '🔴 آماده نیست'};
 const LINE_FA = {ai_search: 'جست‌وجوی هوش مصنوعی', rules_and_fees: 'قوانین و هزینه‌ها', guest_complaints: 'شکایت مهمان‌ها', overall: 'کلی'};
-const DRAFT_FA = {waiting: 'منتظر تأیید تو', replaced: 'جایگزین شد'};
+const DRAFT_FA = {waiting: 'منتظر تأیید تو', replaced: 'جایگزین شد', approved: 'تأیید شد، PDF آماده است',
+                  sent: 'فرستاده شد', discarded: 'دور انداخته شد'};
+const act = (id, a, label, cls) => `<button class="btn ${cls || ''}" style="width:auto" data-draft="${id}" data-act="${a}">${label}</button>`;
+const pdfLink = id => `<a class="btn" style="width:auto" href="/api/drafts/${id}/pdf" target="_blank">دانلود PDF</a>`;
 function draftView(d) {
   const k = d.checkup, list = xs => `<ul>${(xs || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+  if (d.status === 'approved') return `<p>${esc(d.day)} — چک‌آپ «${esc(k.listing_name)}» (${DRAFT_FA.approved})</p>
+    <div class="row">${pdfLink(d.id)} ${act(d.id, 'sent', 'فرستادم', 'primary')} ${act(d.id, 'discard', 'دور بینداز')}</div>
+    <p><small>اول PDF را برای مالک بفرست، بعد «فرستادم» را بزن تا در پرونده ثبت شود.</small></p>`;
+  if (d.status === 'sent') return `<p><small>${esc(d.day)} — چک‌آپ «${esc(k.listing_name)}» (${DRAFT_FA.sent})</small> ${pdfLink(d.id)}</p>`;
   if (d.status !== 'waiting') return `<p><small>${esc(d.day)} — پیش‌نویس چک‌آپ (${DRAFT_FA[d.status] || esc(d.status)})</small></p>`;
   return `<details open><summary>${esc(d.day)} — پیش‌نویس چک‌آپ «${esc(k.listing_name)}» (${DRAFT_FA.waiting}) — زبان: ${esc(k.language)}</summary>
     <div dir="auto" style="border:1px solid #ddd;border-radius:8px;padding:8px;margin:6px 0">
@@ -228,6 +235,8 @@ function draftView(d) {
       <p dir="auto"><i>${esc(k.invitation)}</i></p>
     </div>
     ${d.owner_note ? `<p dir="auto" style="background:#fff7dd;padding:6px;border-radius:6px"><b>یادداشت فقط برای تو:</b><br>${esc(d.owner_note).split(String.fromCharCode(10)).join('<br>')}</p>` : ''}
+    <div class="row">${act(d.id, 'approve', 'تأیید و ساخت PDF', 'primary')} ${act(d.id, 'discard', 'دور بینداز')}</div>
+    <p><small>برای ویرایش، در گفتگو به ماری بگو چه چیزی را عوض کند؛ پیش‌نویس تازه جای این یکی می‌نشیند.</small></p>
   </details>`;
 }
 
@@ -242,6 +251,9 @@ function histFa(t) {
   if (m) return `پیگیری ← ${m[1]}: ${m[2]}`;
   if (t === 'follow-up cleared') return 'پیگیری پاک شد';
   if (t === 'check-up draft written') return 'پیش‌نویس چک‌آپ نوشته شد';
+  if (t === 'check-up approved') return 'چک‌آپ تأیید شد و PDF ساخته شد';
+  if (t === 'check-up sent') return 'چک‌آپ برای مالک فرستاده شد';
+  if (t === 'check-up discarded') return 'پیش‌نویس چک‌آپ دور انداخته شد';
   m = t.match(/^edited: (.*)$/);
   if (m) return 'ویرایش: ' + m[1].split(', ').map(f => (FIELDS.find(x => x[0] === f) || [f, f])[1]).join('، ');
   return t;
@@ -269,6 +281,12 @@ async function openCase(id) {
     <div class="block"><h4>خدمت‌ها</h4>${c.services.length ? `<ul>${c.services.map(s => `<li>${FA[s.service] || esc(s.service)}${s.note ? ': ' + esc(s.note) : ''} <small>(${esc(s.day)})</small></li>`).join('')}</ul>` : '<p class="empty">هنوز خدمتی ثبت نشده.</p>'}</div>
     <div class="block"><h4>تاریخچه</h4>${c.history.length ? `<ul>${c.history.slice().reverse().map(h => `<li><small>${esc(h.day)}</small> ${esc(histFa(h.text))}</li>`).join('')}</ul>` : '<p class="empty">خالی.</p>'}</div>`;
   document.getElementById('back').onclick = () => { cdetail.hidden = true; clist.hidden = false; loadCases(); };
+  cdetail.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
+    if (b.dataset.act === 'discard' && !confirm('این پیش‌نویس دور انداخته شود؟')) return;
+    b.disabled = true;
+    const r = await fetch(`/api/drafts/${b.dataset.draft}/${b.dataset.act}`, {method: 'POST'});
+    if (r.ok) openCase(id); else { b.disabled = false; document.getElementById('cerr').textContent = (await r.json()).error; }
+  });
   document.getElementById('saveCase').onclick = async () => {
     // Send only what changed; an emptied follow-up date clears the follow-up.
     const body = {};
