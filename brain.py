@@ -271,8 +271,10 @@ class Mary:
         return json.dumps({
             "score": result["score"], "total": result["total"],
             "previous_score": earlier[-1]["score"] if earlier else None,
-            "answered": [f"{a['question']} -> {a['answer']} (\"{a['quote']}\")" for a in result["answered"]],
+            "answered": [f"{a['question']} -> {a['answer']} (\"{a['quote']}\") (source: {a['source']})"
+                         for a in result["answered"]],
             "unanswered_questions": [questions[k] for k in result["missing"]],
+            "host_should_write_it": [questions[k] for k in result["host_should_write"]],
         }, ensure_ascii=False)
 
     def tool_save_checkup_draft(self, case_id, listing_url, checkup, owner_note=None):

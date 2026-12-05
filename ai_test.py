@@ -4,6 +4,8 @@ Airbnb and Booking.com now match guests to listings by meaning: their AI reads t
 listing text. This test asks ten fixed guest questions (fixed, so a before/after
 comparison is fair). An answer only counts when it quotes a sentence that really
 is in the listing, so the AI cannot raise the score by inventing answers.
+The whole page counts (a guest's AI reads it all), but each answer says whether the
+host, the guests' reviews or the platform wrote it.
 """
 import json
 import re
@@ -23,10 +25,13 @@ QUESTIONS = (
 
 PROMPT = """You are a guest's AI travel assistant. Answer each question ONLY from the listing text below.
 For every answer, copy the exact sentence or phrase from the listing that supports it into "quote".
+In "source", say who wrote the quoted words: "host" (the host's own description, house rules,
+amenities, bed list), "guests" (a guest review) or "platform" (text written by Airbnb or Booking.com,
+such as AI-made highlights or a neighbourhood description).
 If the listing does not answer a question, use null for both "answer" and "quote". Never guess.
 
 Reply with JSON only, in this shape:
-{{"answers": [{{"key": "<question key>", "answer": "<short answer or null>", "quote": "<exact words from the listing or null>"}}]}}
+{{"answers": [{{"key": "<question key>", "answer": "<short answer or null>", "quote": "<exact words from the listing or null>", "source": "host|guests|platform"}}]}}
 
 Questions (key: question):
 {questions}
@@ -36,6 +41,7 @@ Listing text:
 {listing}
 >>>"""
 
+SOURCES = ("host", "guests", "platform")
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 
 
@@ -62,8 +68,12 @@ class AiReadinessTest:
             a = by_key.get(key) or {}
             quote = _plain(a.get("quote"))
             if quote and a.get("answer") and quote in listing:
+                source = a.get("source") if a.get("source") in SOURCES else "unknown"
                 answered.append({"key": key, "question": question, "answer": a["answer"],
-                                 "quote": a["quote"]})
+                                 "quote": a["quote"], "source": source})
             else:
                 missing.append(key)
-        return {"score": len(answered), "total": len(QUESTIONS), "answered": answered, "missing": missing}
+        # answered only by reviews or by the platform's own text: the host should say it too
+        host_should_write = [a["key"] for a in answered if a["source"] != "host"]
+        return {"score": len(answered), "total": len(QUESTIONS), "answered": answered,
+                "missing": missing, "host_should_write": host_should_write}

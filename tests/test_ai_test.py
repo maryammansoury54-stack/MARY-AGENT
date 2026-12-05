@@ -69,3 +69,19 @@ def test_a_reply_wrapped_in_a_code_fence_is_still_read():
 def test_an_unreadable_reply_gives_a_clear_error():
     with pytest.raises(ValueError, match="AI test"):
         AiReadinessTest(lambda prompt: "Sorry, I can't help with that.").run(LISTING)
+
+
+def test_each_counted_answer_says_where_it_came_from_and_which_the_host_should_write():
+    def ask(prompt):
+        return json.dumps({"answers": [
+            {"key": "check_in", "answer": "keypad", "quote": "Self check-in with a keypad", "source": "host"},
+            {"key": "quiet", "answer": "lively", "quote": "Sunny loft near Trastevere", "source": "guests"},
+            {"key": "sights", "answer": "5 min", "quote": "near Trastevere", "source": "platform"},
+            {"key": "beds", "answer": "queen", "quote": "One queen bed", "source": "someone"},
+        ]})
+
+    result = AiReadinessTest(ask).run(LISTING)
+
+    assert result["score"] == 4
+    assert [a["source"] for a in result["answered"]] == ["unknown", "platform", "host", "guests"]  # question order
+    assert result["host_should_write"] == ["beds", "sights", "quiet"]

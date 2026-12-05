@@ -250,3 +250,22 @@ def test_a_blocked_listing_can_be_tested_from_pasted_text(tmp_path):
     blocked, from_paste = tool_results(model)
     assert "paste" in blocked.lower()
     assert json.loads(from_paste)["score"] == 1
+
+
+def test_the_ai_test_tells_mary_which_answers_the_host_did_not_write(tmp_path):
+    pasted = "Cosy flat. Self check-in with a lockbox. Guests say: the street is loud at night."
+    model = ScriptedModel(calls(("test_listing_for_ai", {"url": LISTING, "pasted_text": pasted})), says("ok"))
+
+    def ask(prompt):
+        return json.dumps({"answers": [
+            {"key": "check_in", "answer": "lockbox", "quote": "Self check-in with a lockbox", "source": "host"},
+            {"key": "quiet", "answer": "loud", "quote": "the street is loud at night", "source": "guests"}]})
+
+    mary = _mary_with_marcos_listing(tmp_path, model, site_url="")
+    mary.ai_test.ask = ask
+
+    mary.chat("web", "test it")
+
+    [result] = map(json.loads, tool_results(model))
+    assert "(source: host)" in result["answered"][0] and "(source: guests)" in result["answered"][1]
+    assert result["host_should_write_it"] == ["Is the area quiet or lively at night?"]
