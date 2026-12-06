@@ -161,3 +161,15 @@ def test_a_waiting_draft_can_be_discarded(tmp_path):
     r = web.post(f"/api/drafts/{draft_id}/discard")
 
     assert r.status_code == 200 and r.json["drafts"][0]["status"] == "discarded"
+
+
+def test_the_side_panel_lists_the_upcoming_reminders_soonest_first(mary, web):
+    marco = mary.cases.create("Marco Rossi")
+    mary.cases.set_follow_up(marco["id"], "2026-12-10", "call", time="10:00")
+    mary.cases.add_reminder("2026-12-08", "08:00", "pay the internet bill")
+
+    r = web.get("/api/reminders")
+
+    assert r.status_code == 200
+    assert [(x["day"], x["time"], x["text"]) for x in r.json] == [
+        ("2026-12-08", "08:00", "pay the internet bill"), ("2026-12-10", "10:00", "Marco Rossi: call")]

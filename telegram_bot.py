@@ -7,6 +7,15 @@ import time
 import requests
 
 
+def telegram_sender(token: str, chat_id: str):
+    """send(text): one message to the Owner's private chat (its id is the Owner's user id)."""
+    def send(text):
+        r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                          json={"chat_id": chat_id, "text": text[:4000]}, timeout=30)
+        r.raise_for_status()  # not sent: the clock tries again on its next tick
+    return send
+
+
 def run_telegram(mary, token: str, allowed_user_id: str):
     api = f"https://api.telegram.org/bot{token}"
 

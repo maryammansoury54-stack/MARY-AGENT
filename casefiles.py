@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 
 PROFILE_FIELDS = ("name", "city", "country", "language", "email", "whatsapp", "came_from")
-FOLLOW_UP_FIELDS = ("follow_up_date", "follow_up_action")
+FOLLOW_UP_FIELDS = ("follow_up_date", "follow_up_action", "follow_up_time")
 EDITABLE_FIELDS = PROFILE_FIELDS + ("stage",) + FOLLOW_UP_FIELDS
 STAGES = ("lead", "client", "former_client", "dropped_lead")
 RENTAL_MODES = ("short_term", "long_term", "not_rented", "undecided")
@@ -92,6 +92,19 @@ def _check_checkup(checkup):
     _refuse_secrets(json.dumps(checkup, ensure_ascii=False))
 
 
+def _day(text):
+    try:
+        return date.fromisoformat(text).isoformat()
+    except (TypeError, ValueError):
+        raise ValueError(f"{text!r} is not a date; use YYYY-MM-DD") from None
+
+
+def _time(text):
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", text or ""):
+        raise ValueError(f"{text!r} is not a time; use HH:MM on the 24-hour clock")
+    return text
+
+
 def _digits(text):
     return re.sub(r"\D", "", text or "")
 
@@ -129,6 +142,14 @@ class CaseBook:
                 case_id INTEGER NOT NULL REFERENCES cases(id),
                 service TEXT NOT NULL, note TEXT, day TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS reminders (
+                id INTEGER PRIMARY KEY,
+                day TEXT NOT NULL, time TEXT NOT NULL, text TEXT NOT NULL,
+                sent INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS clock (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS ai_tests (
                 id INTEGER PRIMARY KEY,
                 listing_url TEXT NOT NULL, day TEXT NOT NULL, result TEXT NOT NULL
@@ -152,6 +173,12 @@ class CaseBook:
         for column in ("facts", "read_on"):
             if column not in have:
                 self._db.execute(f"ALTER TABLE listings ADD COLUMN {column} TEXT")
+        # ... and those made before Reminders get the Follow-up's time.
+        have = {r["name"] for r in self._db.execute("PRAGMA table_info(cases)")}
+        if "follow_up_time" not in have:
+            self._db.execute("ALTER TABLE cases ADD COLUMN follow_up_time TEXT")
+        if "follow_up_reminded" not in have:
+            self._db.execute("ALTER TABLE cases ADD COLUMN follow_up_reminded INTEGER NOT NULL DEFAULT 0")
         self._db.commit()
 
     # ---------- reading ----------
@@ -252,13 +279,15 @@ class CaseBook:
             stage = changes.get("stage", case["stage"])
             _check(stage, STAGES, "stage")
 
-            day, action = case["follow_up_date"], case["follow_up_action"]
+            day, action, time = case["follow_up_date"], case["follow_up_action"], case["follow_up_time"]
             follow_up_given = any(k in changes for k in FOLLOW_UP_FIELDS)
             if "follow_up_date" in changes and not changes["follow_up_date"]:
-                day = action = None
+                day = action = time = None
             elif follow_up_given:
                 if "follow_up_date" in changes:
-                    day = date.fromisoformat(changes["follow_up_date"]).isoformat()
+                    day = _day(changes["follow_up_date"])
+                if "follow_up_time" in changes:
+                    time = _time(changes["follow_up_time"]) if changes["follow_up_time"] else None
                 if day is None:
                     raise ValueError("a follow-up needs a date (YYYY-MM-DD)")
                 action = changes.get("follow_up_action", action)
@@ -268,7 +297,7 @@ class CaseBook:
                 if day and follow_up_given:
                     raise ValueError("a dropped lead gets no follow-ups; keep them a lead "
                                      "(e.g. after 'not now') or change the stage first")
-                day = action = None
+                day = action = time = None
 
             with self._db:
                 if profile:
@@ -279,12 +308,15 @@ class CaseBook:
                 if stage != case["stage"]:
                     self._db.execute("UPDATE cases SET stage = ? WHERE id = ?", (stage, case_id))
                     self._log(case_id, f"stage -> {stage}")
-                if (day, action) != (case["follow_up_date"], case["follow_up_action"]):
+                if (day, action, time) != (case["follow_up_date"], case["follow_up_action"],
+                                           case["follow_up_time"]):
                     self._db.execute(
-                        "UPDATE cases SET follow_up_date = ?, follow_up_action = ? WHERE id = ?",
-                        (day, action, case_id))
+                        "UPDATE cases SET follow_up_date = ?, follow_up_action = ?, follow_up_time = ?, "
+                        "follow_up_reminded = 0 WHERE id = ?",
+                        (day, action, time, case_id))
                     if follow_up_given:
-                        self._log(case_id, f"follow-up -> {day}: {action}" if day else "follow-up cleared")
+                        when = f"{day} {time}" if time else day
+                        self._log(case_id, f"follow-up -> {when}: {action}" if day else "follow-up cleared")
 
     def update(self, case_id, **profile):
         unknown = set(profile) - set(PROFILE_FIELDS)
@@ -296,8 +328,9 @@ class CaseBook:
     def set_stage(self, case_id, stage):
         self.edit(case_id, {"stage": stage})
 
-    def set_follow_up(self, case_id, day, action):
-        self.edit(case_id, {"follow_up_date": day, "follow_up_action": action})
+    def set_follow_up(self, case_id, day, action, time=None):
+        """A Follow-up with a time is also a Reminder at that time."""
+        self.edit(case_id, {"follow_up_date": day, "follow_up_action": action, "follow_up_time": time})
 
     def clear_follow_up(self, case_id):
         self.edit(case_id, {"follow_up_date": None})
@@ -408,3 +441,53 @@ class CaseBook:
         d = self._db.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
         return d and {"id": d["id"], "case_id": d["case_id"], "listing_url": d["listing_url"],
                       "status": d["status"], "day": d["day"], "checkup": json.loads(d["body"])}
+
+    def drafts_with_status(self, status):
+        """Drafts in one status, oldest first, with the Property Holder's name."""
+        return [dict(r) for r in self._db.execute(
+            "SELECT d.id, d.listing_url, c.name FROM drafts d JOIN cases c ON c.id = d.case_id "
+            "WHERE d.status = ? ORDER BY d.id", (status,))]
+
+    # ---------- reminders ----------
+    def add_reminder(self, day, time, text):
+        """A free Reminder: a Telegram message to the Owner, not tied to any Case File."""
+        day, time = _day(day), _time(time)
+        if not (text or "").strip():
+            raise ValueError("a reminder needs a text: what should Mary remind you of?")
+        _refuse_secrets(text)
+        with self._lock, self._db:
+            cur = self._db.execute("INSERT INTO reminders (day, time, text) VALUES (?, ?, ?)",
+                                   (day, time, text))
+        return {"id": cur.lastrowid, "day": day, "time": time, "text": text}
+
+    def cancel_reminder(self, reminder_id):
+        with self._lock, self._db:
+            if self._db.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,)).rowcount == 0:
+                raise ValueError(f"no reminder #{reminder_id}")
+
+    def mark_reminder_sent(self, reminder):
+        """A Reminder is sent once; a Follow-up is reminded again only if its day or time changes."""
+        with self._lock, self._db:
+            if reminder["kind"] == "free":
+                self._db.execute("UPDATE reminders SET sent = 1 WHERE id = ?", (reminder["id"],))
+            else:
+                self._db.execute("UPDATE cases SET follow_up_reminded = 1 WHERE id = ?", (reminder["case_id"],))
+
+    def summary_sent_on(self):
+        """The last day the Daily Summary went out, or None."""
+        row = self._db.execute("SELECT value FROM clock WHERE key = 'summary_day'").fetchone()
+        return row and row["value"]
+
+    def record_summary(self, day):
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO clock (key, value) VALUES ('summary_day', ?)", (day,))
+
+    def upcoming_reminders(self):
+        """Every Reminder not yet sent, soonest first: free ones and Follow-ups with a time."""
+        free = [{"kind": "free", "id": r["id"], "day": r["day"], "time": r["time"], "text": r["text"]}
+                for r in self._db.execute("SELECT * FROM reminders WHERE sent = 0")]
+        follow_ups = [{"kind": "follow_up", "case_id": c["id"], "day": c["follow_up_date"],
+                       "time": c["follow_up_time"], "text": f"{c['name']}: {c['follow_up_action']}"}
+                      for c in self._db.execute("SELECT * FROM cases WHERE follow_up_time IS NOT NULL "
+                                                "AND follow_up_reminded = 0")]
+        return sorted(free + follow_ups, key=lambda r: (r["day"], r["time"]))

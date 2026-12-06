@@ -67,8 +67,16 @@ One kind of work Xenia does for a Property Holder: free check-up, listing optimi
 _Avoid_: Package, product, plan
 
 **Follow-up** (پیگیری):
-The next action owed to a Property Holder, with its date.
+The next action owed to a Property Holder, with its date and, if the Owner wants a Reminder for it, a time.
 _Avoid_: Task, to-do
+
+**Reminder** (یادآوری):
+A Telegram message Mary sends the Owner at a set day and time. Either a Follow-up with a time, or a free Reminder not tied to any Case File.
+_Avoid_: Alarm, notification, task
+
+**Daily Summary** (خلاصهٔ روز):
+Mary's 09:00 Telegram message to the Owner: today's and overdue Follow-ups, today's Reminders, Drafts waiting for Approval, and approved check-ups not yet sent. One short line when there is nothing.
+_Avoid_: Digest, report
 
 **Draft** (پیش‌نویس):
 A message Mary has prepared for a Property Holder that has not been sent. Every outgoing message starts as a Draft.

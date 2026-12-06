@@ -89,9 +89,20 @@ TOOLS = [
     _fn("add_service", "Record a Service for a Property Holder. 'other' needs a note.",
         {"case_id": _I, "service": {"type": "string", "enum": list(SERVICES)}, "note": _S},
         ["case_id", "service"]),
-    _fn("set_follow_up", "Set the next Follow-up of a Case File (replaces the previous one).",
-        {"case_id": _I, "date": {"type": "string", "description": "YYYY-MM-DD"}, "action": _S},
+    _fn("set_follow_up", "Set the next Follow-up of a Case File (replaces the previous one). "
+        "Give a time only when the Owner wants a Reminder for it.",
+        {"case_id": _I, "date": {"type": "string", "description": "YYYY-MM-DD"}, "action": _S,
+         "time": {"type": "string", "description": "HH:MM, 24-hour; makes it a Reminder"}},
         ["case_id", "date", "action"]),
+    _fn("set_reminder", "Set a free Reminder, not tied to any Case File: Mary sends the Owner "
+        "this text on Telegram at that day and time.",
+        {"date": {"type": "string", "description": "YYYY-MM-DD"},
+         "time": {"type": "string", "description": "HH:MM, 24-hour"}, "text": _S},
+        ["date", "time", "text"]),
+    _fn("list_reminders", "List every Reminder not yet sent: free ones and Follow-ups with a time.", {}),
+    _fn("cancel_reminder", "Cancel a Reminder: a free one by reminder_id, or a Follow-up's "
+        "Reminder by case_id (the Follow-up itself stays, without its time).",
+        {"reminder_id": _I, "case_id": _I}),
     _fn("add_note", "Add a short line to a Case File's history, e.g. 'check-up sent'.",
         {"case_id": _I, "text": _S}, ["case_id", "text"]),
     _fn("read_listing", "Read the public page of an Airbnb or Booking.com Listing and get its text. "
@@ -174,7 +185,8 @@ class Mary:
         rows = [c for c in self.cases.list() if c["follow_up_date"]][:AGENDA_SIZE]
         if not rows:
             return "(هیچ پیگیری‌ای تنظیم نشده.)"
-        return "\n".join(f"- {c['follow_up_date']}: #{c['id']} {c['name']} ({c['stage']}) — "
+        return "\n".join(f"- {c['follow_up_date']} {c['follow_up_time'] or ''}".rstrip()
+                         + f": #{c['id']} {c['name']} ({c['stage']}) — "
                          f"{c['follow_up_action']}" for c in rows)
 
     def _system_prompt(self) -> str:
@@ -248,8 +260,23 @@ class Mary:
         self.cases.add_service(case_id, service, note)
         return "service recorded"
 
-    def tool_set_follow_up(self, case_id, date, action):
-        self.cases.set_follow_up(case_id, date, action)
+    def tool_set_reminder(self, date, time, text):
+        return f"reminder #{self.cases.add_reminder(date, time, text)['id']} set"
+
+    def tool_list_reminders(self):
+        return json.dumps(self.cases.upcoming_reminders(), ensure_ascii=False)
+
+    def tool_cancel_reminder(self, reminder_id=None, case_id=None):
+        if reminder_id is not None:
+            self.cases.cancel_reminder(reminder_id)
+        elif case_id is not None:
+            self.cases.edit(case_id, {"follow_up_time": None})
+        else:
+            raise ValueError("give reminder_id (free Reminder) or case_id (Follow-up Reminder)")
+        return "cancelled"
+
+    def tool_set_follow_up(self, case_id, date, action, time=None):
+        self.cases.set_follow_up(case_id, date, action, time=time)
         return "follow-up set"
 
     def tool_add_note(self, case_id, text):

@@ -39,6 +39,10 @@ def create_app(mary):
     def forget(fact_id):
         return jsonify({"ok": mary.memory.remove_fact(fact_id)})
 
+    @app.get("/api/reminders")
+    def reminders():
+        return jsonify(mary.cases.upcoming_reminders())
+
     @app.get("/api/cases")
     def cases():
         q = request.args.get("q", "").strip()

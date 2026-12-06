@@ -79,6 +79,8 @@
   <button class="btn" id="reset">گفت‌وگوی تازه</button>
   <h2>حافظه‌ی Mary</h2>
   <div id="facts"></div>
+  <h2>یادآوری‌های پیش رو</h2>
+  <div id="rems"></div>
 </aside>
 <main>
   <nav class="tabs">
@@ -122,6 +124,17 @@ async function loadFacts() {
   }
 }
 
+async function loadReminders() {
+  const rems = await (await fetch('/api/reminders')).json(), el = document.getElementById('rems');
+  el.innerHTML = '';
+  if (!rems.length) { el.innerHTML = '<div class="empty">یادآوری‌ای در صف نیست.</div>'; return; }
+  for (const r of rems) {
+    const row = document.createElement('div'); row.className = 'fact'; row.dir = 'auto';
+    row.textContent = `${r.day} ساعت ${r.time} — ${r.text}`;
+    el.appendChild(row);
+  }
+}
+
 async function loadHistory() {
   const h = await (await fetch('/api/history')).json();
   log.innerHTML = '';
@@ -144,7 +157,7 @@ document.getElementById('f').onsubmit = async (e) => {
   } catch (err) {
     w.className = 'msg assistant'; w.textContent = 'ارتباط با Mary قطع شد. آیا برنامه هنوز در حال اجراست؟';
   }
-  sendBtn.disabled = false; t.focus(); loadFacts();
+  sendBtn.disabled = false; t.focus(); loadFacts(); loadReminders();
 };
 
 t.addEventListener('keydown', (e) => {
@@ -155,7 +168,7 @@ document.getElementById('reset').onclick = async () => {
   await fetch('/api/reset', {method: 'POST'}); loadHistory();
 };
 
-loadHistory(); loadFacts();
+loadHistory(); loadFacts(); loadReminders();
 
 /* ---------- Case Files ---------- */
 const FA = {
