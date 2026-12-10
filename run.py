@@ -11,8 +11,10 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent / ".env")
 
-if not os.getenv("OPENAI_API_KEY"):
+brain = os.getenv("MARY_BRAIN", "openai").strip().lower()
+if brain == "openai" and not os.getenv("OPENAI_API_KEY"):
     sys.exit("OPENAI_API_KEY is missing. Copy .env.example to .env and fill it in.")
+print(f"[brain] Mary thinks with {brain}")
 
 from brain import Mary  # noqa: E402  (needs the env loaded first)
 from reminders import ReminderClock  # noqa: E402

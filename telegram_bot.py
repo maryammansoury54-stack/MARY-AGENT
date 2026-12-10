@@ -7,12 +7,20 @@ import time
 import requests
 
 
+def _hide(token, error):
+    """Request errors quote the URL, and the URL holds the bot token: never log it."""
+    return str(error).replace(token, "<token>")
+
+
 def telegram_sender(token: str, chat_id: str):
     """send(text): one message to the Owner's private chat (its id is the Owner's user id)."""
     def send(text):
-        r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                          json={"chat_id": chat_id, "text": text[:4000]}, timeout=30)
-        r.raise_for_status()  # not sent: the clock tries again on its next tick
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                              json={"chat_id": chat_id, "text": text[:4000]}, timeout=30)
+            r.raise_for_status()
+        except requests.RequestException as e:  # not sent: the clock tries again on its next tick
+            raise ConnectionError(f"Telegram did not take the message: {_hide(token, e)}") from None
     return send
 
 
@@ -33,7 +41,7 @@ def run_telegram(mary, token: str, allowed_user_id: str):
                              params={"timeout": 50, "offset": offset}, timeout=60)
             updates = r.json().get("result", [])
         except Exception as e:  # network hiccup: wait and retry
-            print(f"[telegram] polling error: {e}")
+            print(f"[telegram] polling error: {_hide(token, e)}")
             time.sleep(5)
             continue
 
@@ -68,4 +76,4 @@ def run_telegram(mary, token: str, allowed_user_id: str):
                               json={"chat_id": chat_id, "action": "typing"}, timeout=10)
                 send(chat_id, mary.chat("telegram", text))
             except Exception as e:
-                print(f"[telegram] error handling message: {e}")
+                print(f"[telegram] error handling message: {_hide(token, e)}")

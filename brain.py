@@ -137,24 +137,114 @@ TOOLS = [
 ]
 
 
-class Mary:
-    def __init__(self, client=None, data_dir=None, fetch=None, search=None, map_get=None, site_url=None,
-                 ai_ask=None, pdf=None, logo=None):
+TOOL_ROUNDS = 10  # several rounds of tool use in one answer
+GAVE_UP = "متأسفم، نتوانستم جواب را کامل کنم. دوباره امتحان کن."
+
+
+class OpenAIBrain:
+    """Any OpenAI-compatible model (OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL)."""
+
+    def __init__(self, client=None, model=None):
         if client is None:
             from openai import OpenAI
             # An empty OPENAI_BASE_URL would break the client; fall back to OpenAI.
             if not os.getenv("OPENAI_BASE_URL", "").strip():
                 os.environ.pop("OPENAI_BASE_URL", None)
-            client = OpenAI()  # reads OPENAI_API_KEY (and OPENAI_BASE_URL) from the environment
+            client = OpenAI()
         self.client = client
-        self.model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+        self.model = model or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+
+    def ask(self, prompt):
+        resp = self.client.chat.completions.create(
+            model=self.model, messages=[{"role": "user", "content": prompt}])
+        return resp.choices[0].message.content or ""
+
+    def complete(self, system, history, run_tool):
+        messages = [{"role": "system", "content": system}, *history]
+        for _ in range(TOOL_ROUNDS):
+            msg = self.client.chat.completions.create(
+                model=self.model, messages=messages, tools=TOOLS).choices[0].message
+            if not msg.tool_calls:
+                return msg.content or ""
+            messages.append({"role": "assistant", "content": msg.content or "", "tool_calls": [
+                {"id": tc.id, "type": "function",
+                 "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
+                for tc in msg.tool_calls]})
+            for tc in msg.tool_calls:
+                try:
+                    args = json.loads(tc.function.arguments or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                messages.append({"role": "tool", "tool_call_id": tc.id,
+                                 "content": run_tool(tc.function.name, args)})
+        return GAVE_UP
+
+
+# The same tools, in the shape the Claude API takes.
+CLAUDE_TOOLS = [{"name": t["function"]["name"], "description": t["function"]["description"],
+                 "input_schema": t["function"]["parameters"]} for t in TOOLS]
+
+
+class ClaudeBrain:
+    """Claude through the official Anthropic SDK (Phase B): ANTHROPIC_API_KEY or `ant auth login`."""
+
+    def __init__(self, client=None, model=None, max_tokens=16000):
+        if client is None:
+            import anthropic
+            client = anthropic.Anthropic()
+        self.client = client
+        self.model = model or os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
+        self.max_tokens = max_tokens
+
+    def _text(self, response):
+        return "".join(b.text for b in response.content if b.type == "text")
+
+    def ask(self, prompt):
+        return self._text(self.client.messages.create(
+            model=self.model, max_tokens=self.max_tokens,
+            messages=[{"role": "user", "content": prompt}]))
+
+    def complete(self, system, history, run_tool):
+        messages = list(history)
+        for _ in range(TOOL_ROUNDS):
+            response = self.client.messages.create(
+                model=self.model, max_tokens=self.max_tokens, thinking={"type": "adaptive"},
+                system=system, tools=CLAUDE_TOOLS, messages=messages)
+            if response.stop_reason == "pause_turn":
+                messages.append({"role": "assistant", "content": response.content})
+                continue
+            calls = [b for b in response.content if b.type == "tool_use"]
+            if response.stop_reason != "tool_use" or not calls:
+                return self._text(response)
+            messages.append({"role": "assistant", "content": response.content})
+            messages.append({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": c.id, "content": run_tool(c.name, dict(c.input or {}))}
+                for c in calls]})
+        return GAVE_UP
+
+
+def make_brain():
+    """MARY_BRAIN in .env picks the model: claude, or openai (the default)."""
+    choice = os.getenv("MARY_BRAIN", "openai").strip().lower()
+    if choice == "claude":
+        return ClaudeBrain()
+    if choice in ("openai", ""):
+        return OpenAIBrain()
+    raise ValueError(f"MARY_BRAIN must be claude or openai, not {choice!r}")
+
+
+class Mary:
+    def __init__(self, client=None, data_dir=None, fetch=None, search=None, map_get=None, site_url=None,
+                 ai_ask=None, pdf=None, logo=None, brain=None):
+        # client= is an OpenAI-compatible client (kept for the tests); brain= any brain above.
+        self.brain = brain or (OpenAIBrain(client) if client is not None else make_brain())
         data_dir = Path(data_dir or BASE / "data")
         self.memory = Memory(data_dir)
         self.cases = CaseBook(data_dir / "cases.db")
         self.listings = ListingReader(fetch or firecrawl_fetch(os.getenv("FIRECRAWL_API_KEY")))
         self.searcher = Searcher(search or firecrawl_search(os.getenv("FIRECRAWL_API_KEY")))
         self.walker = Walker(map_get or osm_get())
-        self.ai_test = AiReadinessTest(ai_ask or self._ask_model)
+        self.ai_test = AiReadinessTest(ai_ask or self.brain.ask)
         site_url = os.getenv("XENIA_SITE_URL", "") if site_url is None else site_url
         self.consultation_link = f"{site_url.strip().rstrip('/')}/consultation" if site_url.strip() else None
         self.reports = data_dir / "reports"
@@ -199,12 +289,6 @@ class Mary:
             f"## لینک تماس رایگان Xenia\n{self._consultation_text()}\n\n"
             f"## زمان فعلی\n{now}"
         )
-
-    def _ask_model(self, prompt):
-        """One plain question to the brain model, without tools (used by the AI readiness test)."""
-        resp = self.client.chat.completions.create(
-            model=self.model, messages=[{"role": "user", "content": prompt}])
-        return resp.choices[0].message.content or ""
 
     def _consultation_text(self):
         if self.consultation_link:
@@ -347,50 +431,14 @@ class Mary:
         with self._lock:
             history = self.memory.load_history(channel)
             history.append({"role": "user", "content": user_text})
-            messages = [{"role": "system", "content": self._system_prompt()}]
-            messages += history[-CONTEXT_MESSAGES:]
-
             try:
-                reply = self._complete(messages)
+                reply = self.brain.complete(self._system_prompt(), history[-CONTEXT_MESSAGES:], self._run_tool)
             except Exception as e:  # network or API problem: tell the Owner, keep history clean
                 return f"خطا در ارتباط با مدل: {e}"
 
             history.append({"role": "assistant", "content": reply})
             self.memory.save_history(channel, history[-STORED_MESSAGES:])
             return reply
-
-    def _complete(self, messages: list) -> str:
-        for _ in range(10):  # allow several rounds of tool use
-            resp = self.client.chat.completions.create(
-                model=self.model, messages=messages, tools=TOOLS
-            )
-            msg = resp.choices[0].message
-            if not msg.tool_calls:
-                return msg.content or ""
-
-            messages.append({
-                "role": "assistant",
-                "content": msg.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-                    }
-                    for tc in msg.tool_calls
-                ],
-            })
-            for tc in msg.tool_calls:
-                try:
-                    args = json.loads(tc.function.arguments or "{}")
-                except json.JSONDecodeError:
-                    args = {}
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": self._run_tool(tc.function.name, args),
-                })
-        return "متأسفم، نتوانستم جواب را کامل کنم. دوباره امتحان کن."
 
     def reset(self, channel: str):
         with self._lock:

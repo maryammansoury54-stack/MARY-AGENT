@@ -3,3 +3,4 @@ flask>=3.0
 requests>=2.31
 python-dotenv>=1.0
 firecrawl-py==4.60.0
+anthropic>=2.0

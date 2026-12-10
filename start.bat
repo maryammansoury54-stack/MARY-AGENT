@@ -10,7 +10,7 @@ if not exist .venv (
 
 if not exist .env (
   copy .env.example .env >nul
-  echo Fill in OPENAI_API_KEY in .env, save it, and run start.bat again.
+  echo Fill in ANTHROPIC_API_KEY (or OPENAI_API_KEY) in .env, save it, and run start.bat again.
   notepad .env
   exit /b
 )
