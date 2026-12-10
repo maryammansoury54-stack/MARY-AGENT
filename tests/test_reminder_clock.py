@@ -1,4 +1,4 @@
-"""The reminder clock: each tick sends what is due to the Owner, once (see GLOSSARY.md)."""
+"""The reminder clock: each tick sends what is due to the Owner, once (see docs/GLOSSARY.md)."""
 from datetime import date, datetime
 
 import pytest

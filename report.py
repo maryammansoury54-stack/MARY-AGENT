@@ -1,6 +1,6 @@
 """The branded free check-up report: the approved Draft's exact text on one Xenia page.
 
-Colours and fonts come from the Xenia brand guide (see ROADMAP.md). The page is
+Colours and fonts come from the Xenia brand guide (see docs/ROADMAP.md). The page is
 printed to PDF by pdf.py; nothing here changes the approved words.
 """
 import base64

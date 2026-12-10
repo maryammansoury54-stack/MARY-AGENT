@@ -1,4 +1,4 @@
-"""Case Files: Mary's record of every Property Holder (see GLOSSARY.md)."""
+"""Case Files: Mary's record of every Property Holder (see docs/GLOSSARY.md)."""
 import json
 import re
 import sqlite3

@@ -1,4 +1,4 @@
-"""The reminder clock: Mary's Telegram messages to the Owner at set times (see GLOSSARY.md).
+"""The reminder clock: Mary's Telegram messages to the Owner at set times (see docs/GLOSSARY.md).
 
 run.py calls tick() every half minute. Each Reminder is sent once; one that came due while
 Mary was off is sent when she is back, marked late.

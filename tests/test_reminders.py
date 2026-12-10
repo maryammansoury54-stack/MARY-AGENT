@@ -1,4 +1,4 @@
-"""Reminders in the Case Book: free ones, and Follow-ups with a time (see GLOSSARY.md)."""
+"""Reminders in the Case Book: free ones, and Follow-ups with a time (see docs/GLOSSARY.md)."""
 import pytest
 
 from casefiles import CaseBook
