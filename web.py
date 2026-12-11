@@ -7,9 +7,35 @@ from flask import Flask, jsonify, request, send_file, send_from_directory
 
 STATIC = Path(__file__).parent / "static"
 
+LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _refusal():
+    """Why a request is not served, or None. Only Mary's own page on this computer may use the API."""
+    # Another host name means DNS rebinding: an outside site that points its own name at 127.0.0.1.
+    if request.host.rsplit(":", 1)[0].lower() not in LOCAL_HOSTS:
+        return "unknown host"
+    if request.method in SAFE_METHODS:
+        return None
+    # A button pressed on another site (CSRF). Browsers send Origin with every POST/PATCH/DELETE,
+    # and Sec-Fetch-Site when they know it; a request with neither is not from a browser page.
+    origin = request.headers.get("Origin")
+    if origin is not None and origin != f"{request.scheme}://{request.host}":
+        return "cross-site request"
+    if request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+        return "cross-site request"
+    return None
+
 
 def create_app(mary):
     app = Flask(__name__, static_folder=None)
+
+    @app.before_request
+    def only_marys_own_page():
+        reason = _refusal()
+        if reason:
+            return jsonify({"error": reason}), 403
 
     @app.get("/")
     def index():
